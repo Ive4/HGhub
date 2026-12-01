@@ -1,0 +1,140 @@
+.discovery-page.refined-page {
+  --discovery-surface: var(--p-s1);
+  --discovery-glass: linear-gradient(145deg, #ffffff0e, transparent 65%), var(--discovery-surface);
+  --discovery-selected: linear-gradient(155deg, #fafafa, #dcdcdc);
+  --discovery-selected-text: #161616;
+  background: radial-gradient(ellipse at 76% 0%, var(--p-s2), transparent 65%), var(--p-bg);
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  .discovery-page.refined-page { --discovery-surface: color-mix(in srgb, var(--p-s1) 82%, transparent); }
+}
+
+.theme-light .discovery-page.refined-page {
+  --discovery-selected: linear-gradient(155deg, #444, #232323);
+  --discovery-selected-text: #fafafa;
+}
+
+.discovery-page.refined-page > header h1 {
+  font-family: "Songti SC", "SimSun", serif;
+  font-size: clamp(28px, 3vw, 42px);
+  font-weight: 650;
+  line-height: 1.15;
+}
+
+.discovery-page.refined-search .refined-search-console,
+.discovery-page.refined-search .refined-scope,
+.discovery-page .category-listing .browse-filters,
+.discovery-page .refined-category-directory nav,
+.discovery-page.hpp-library-page .library-control-bar {
+  background: var(--discovery-glass);
+  border: 1px solid var(--surface-border);
+  box-shadow: inset 0 1px 0 #ffffff0e;
+}
+
+.discovery-page.refined-search .legacy-search-form { min-width: 0; }
+.discovery-page.refined-search .refined-search-console > button {
+  background: var(--p-s3);
+  color: var(--p-on);
+  border: 1px solid var(--surface-border);
+}
+
+.discovery-page.refined-search .refined-view-toggle > button[aria-pressed="true"],
+.discovery-page.refined-search .refined-scope-segments > button[aria-pressed="true"],
+.discovery-page.hpp-category-page .hpp-category-tree button[aria-pressed="true"],
+.discovery-page.hpp-category-page .refined-category-directory nav button[aria-pressed="true"],
+.discovery-page.hpp-library-page .hpp-library-tabs button[aria-pressed="true"] {
+  background: var(--discovery-selected);
+  color: var(--discovery-selected-text);
+  box-shadow: inset 0 1px 0 #ffffff44;
+}
+
+.discovery-page.refined-search .refined-view-toggle { border: 1px solid var(--surface-border); }
+.discovery-page.refined-search .refined-view-toggle button { min-height: 32px; white-space: nowrap; }
+.discovery-page.refined-search .legacy-search-poster:focus-visible {
+  outline: 2px solid var(--p-primary);
+  outline-offset: 3px;
+}
+
+.discovery-page.refined-search .legacy-search-poster > div:first-child {
+  border: 1px solid var(--surface-border);
+  border-radius: 12px;
+}
+
+.discovery-page.refined-search .legacy-search-poster > div:last-child > div:first-child,
+.discovery-page .category-listing .hpp-media-card strong {
+  font-size: clamp(14px, 1.3vw, 17px);
+}
+@media (min-width: 900px) {
+  .discovery-page.refined-search:not(.refined-mobile) .refined-results-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
+  }
+}
+
+.discovery-page.hpp-category-page .hpp-content-entries button {
+  justify-content: flex-start;
+  gap: 9px;
+  min-height: 48px;
+  background: var(--discovery-glass);
+}
+.discovery-page.hpp-category-page .hpp-content-entries button > svg { margin-left: auto; flex-shrink: 0; }
+.discovery-page.hpp-category-page .hpp-content-entries button strong { overflow-wrap: anywhere; }
+
+.discovery-page.refined-mobile.refined-search .refined-search-console,
+.discovery-page.refined-mobile.hpp-library-page .library-control-bar {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.discovery-page.refined-mobile.refined-search .legacy-search-form { height: 48px; gap: 3px; padding-inline: 3px; }
+.discovery-page.refined-mobile.refined-search .legacy-search-form > button {
+  display: grid;
+  flex: 0 0 44px;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  background: transparent;
+}
+.discovery-page.refined-mobile.refined-search .legacy-search-form > button.refined-search-submit { display: none; }
+.discovery-page.refined-mobile.refined-search .search-scope-trigger { min-height: 44px; }
+.discovery-page.refined-mobile.refined-search .refined-results-toolbar { flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 12px; }
+.discovery-page.refined-mobile.refined-search .refined-results-toolbar > div:first-child { margin: 0; }
+.discovery-page.refined-mobile.refined-search .refined-view-toggle { display: flex; margin-inline-start: auto; }
+.discovery-page.refined-mobile.refined-search .refined-view-toggle button { min-height: 44px; padding: 4px 7px; }
+
+.discovery-page.refined-mobile.refined-search .refined-results-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 12px;
+  padding: 4px;
+  background: transparent;
+}
+.discovery-page.refined-mobile.refined-search .refined-results-grid .legacy-search-poster {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+}
+.discovery-page.refined-mobile.refined-search .refined-results-grid .legacy-search-poster > div:first-child { width: 100%; }
+.discovery-page.refined-mobile.refined-search .refined-results-grid .legacy-search-poster > div:last-child { padding: 7px 2px 0; }
+.discovery-page.refined-mobile.refined-search .refined-results-grid .legacy-search-poster .search-result-badges { display: none; }
+.discovery-page.refined-mobile.refined-search .refined-results-grid .legacy-search-poster .search-result-meta + .flex { display: flex; }
+.discovery-page.refined-mobile.refined-search .refined-results-grid .legacy-search-poster .brand-grad { display: inline; }
+.discovery-page.refined-mobile.refined-search .refined-results-detail .legacy-search-poster {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+}
+
+.discovery-page.refined-mobile.hpp-library-page > .hpp-library-tabs { border: 1px solid var(--surface-border); }
+.discovery-page.refined-mobile.hpp-library-page > .hpp-library-tabs button { min-height: 44px; }
+.discovery-page.refined-mobile.hpp-library-page .library-control-bar .library-filter:not([hidden]) {
+  display: block;
+  order: -1;
+  flex: 0 0 100%;
+  max-width: none;
+  height: 44px;
+}
+.discovery-page.refined-mobile.hpp-library-page .hpp-library-toolbar button { min-height: 44px; }
+.discovery-page.refined-mobile.hpp-library-page .hpp-local-library:not(.library-history) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.discovery-page.refined-mobile.hpp-library-page .library-history { border: 1px solid var(--surface-border); }

@@ -1,73 +1,146 @@
 use serde::{Deserialize, Serialize};
-use std::{io, path::PathBuf, sync::Mutex};
-use tauri::{LogicalSize, Manager, Window, WindowEvent};
+use std::{fs, io, path::PathBuf, sync::Mutex};
+use tauri::{LogicalSize, Manager, PhysicalPosition, Window, WindowEvent};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct Geometry {
     width: f64,
     height: f64,
+    x: i32,
+    y: i32,
     maximized: bool,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct SavedWindow {
+    remember: bool,
+    geometry: Option<Geometry>,
+}
+
+struct CurrentWindow {
+    remember: bool,
+    geometry: Geometry,
 }
 
 struct WindowState {
     path: PathBuf,
-    geometry: Mutex<Geometry>,
+    current: Mutex<CurrentWindow>,
 }
 
 pub fn restore(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let window = app
         .get_webview_window("main")
-        .expect("main window is created before restoring its size");
+        .expect("main window exists before restoring its size");
     let path = app.path().app_data_dir()?.join("window.json");
-    let current = window
-        .inner_size()?
-        .to_logical::<f64>(window.scale_factor()?);
-    let mut geometry = Geometry {
-        width: current.width,
-        height: current.height,
-        maximized: false,
+    let stored = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            eprintln!("无法读取窗口设置：{error}");
+            SavedWindow::default()
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => SavedWindow::default(),
+        Err(error) => {
+            eprintln!("无法读取窗口设置：{error}");
+            SavedWindow::default()
+        }
     };
-    let loaded = (|| -> Result<Option<Geometry>, Box<dyn std::error::Error>> {
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+    let saved = stored.geometry.filter(|geometry| {
+        stored.remember
+            && geometry.width.is_finite()
+            && geometry.height.is_finite()
+            && geometry.width > 0.0
+            && geometry.height > 0.0
+    });
+    let saved_monitor = match saved {
+        Some(geometry) => {
+            window.monitor_from_point(f64::from(geometry.x), f64::from(geometry.y))?
+        }
+        None => None,
+    };
+    let current_monitor = window.current_monitor()?.or(window.primary_monitor()?);
+    let maximized = saved.is_some_and(|geometry| geometry.maximized);
+    if let Some(monitor) = saved_monitor.as_ref().or(current_monitor.as_ref()) {
+        let area = monitor.work_area();
+        let scale = monitor.scale_factor();
+        let available = area.size.to_logical::<f64>(scale);
+        let (width, height) = match saved {
+            Some(geometry) => (geometry.width, geometry.height),
+            None => (available.width / 2.0, available.height / 2.0),
         };
-        let saved: Geometry = serde_json::from_slice(&bytes)?;
-        if !saved.width.is_finite()
-            || !saved.height.is_finite()
-            || saved.width <= 0.0
-            || saved.height <= 0.0
-        {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "窗口尺寸无效").into());
-        }
-        Ok(Some(saved))
-    })();
-    match loaded {
-        Ok(Some(mut saved)) => {
-            if let Some(monitor) = window.current_monitor()? {
-                let area = monitor
-                    .work_area()
-                    .size
-                    .to_logical::<f64>(monitor.scale_factor());
-                saved.width = saved.width.min(area.width);
-                saved.height = saved.height.min(area.height);
+        let config = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|config| config.label == "main")
+            .expect("main window config exists");
+        let width = width.clamp(
+            config.min_width.unwrap_or_default().min(available.width),
+            available.width,
+        );
+        let height = height.clamp(
+            config.min_height.unwrap_or_default().min(available.height),
+            available.height,
+        );
+        let size = LogicalSize::new(width, height);
+        let physical = size.to_physical::<i32>(scale);
+        let left = area.position.x;
+        let top = area.position.y;
+        let right = left + (area.size.width as i32 - physical.width).max(0);
+        let bottom = top + (area.size.height as i32 - physical.height).max(0);
+        let position = match (saved, &saved_monitor) {
+            (Some(geometry), Some(_)) => {
+                PhysicalPosition::new(geometry.x.clamp(left, right), geometry.y.clamp(top, bottom))
             }
-            window.set_size(LogicalSize::new(saved.width, saved.height))?;
-            window.center()?;
-            if saved.maximized {
-                window.maximize()?;
-            }
-            geometry = saved;
-        }
-        Ok(None) => {}
-        Err(error) => eprintln!("无法恢复窗口尺寸：{error}"),
+            _ => PhysicalPosition::new(left + (right - left) / 2, top + (bottom - top) / 2),
+        };
+        window.set_position(position)?;
+        window.set_size(size.to_physical::<u32>(scale))?;
+    }
+    let (remember, mut geometry) = (stored.remember, snapshot(&window.as_ref().window())?);
+    if maximized {
+        window.maximize()?;
+        geometry.maximized = true;
     }
     app.manage(WindowState {
         path,
-        geometry: Mutex::new(geometry),
+        current: Mutex::new(CurrentWindow { remember, geometry }),
     });
     Ok(())
+}
+
+fn snapshot(window: &Window) -> tauri::Result<Geometry> {
+    let size = window
+        .inner_size()?
+        .to_logical::<f64>(window.scale_factor()?);
+    let position = window.outer_position()?;
+    Ok(Geometry {
+        width: size.width,
+        height: size.height,
+        x: position.x,
+        y: position.y,
+        maximized: false,
+    })
+}
+
+pub fn remember(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<WindowState>();
+    let remember = state
+        .current
+        .lock()
+        .expect("window state lock poisoned")
+        .remember;
+    remember
+}
+
+pub fn set_remember(app: &tauri::AppHandle, remember: bool) -> Result<bool, String> {
+    let state = app.state::<WindowState>();
+    let mut current = state.current.lock().expect("window state lock poisoned");
+    state
+        .write(remember, current.geometry)
+        .map_err(|error| format!("无法保存窗口设置：{error}"))?;
+    current.remember = remember;
+    Ok(remember)
 }
 
 pub fn on_event(window: &Window, event: &WindowEvent) {
@@ -79,29 +152,25 @@ pub fn on_event(window: &Window, event: &WindowEvent) {
     };
     if matches!(
         event,
-        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+        WindowEvent::Resized(_)
+            | WindowEvent::Moved(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::CloseRequested { .. }
     ) {
         let result = (|| -> tauri::Result<()> {
             if window.is_fullscreen()? || window.is_minimized()? {
                 return Ok(());
             }
-            let maximized = window.is_maximized()?;
-            let size = window
-                .inner_size()?
-                .to_logical::<f64>(window.scale_factor()?);
-            let mut geometry = state
-                .geometry
-                .lock()
-                .expect("window geometry lock poisoned");
-            geometry.maximized = maximized;
-            if !maximized && size.width > 0.0 && size.height > 0.0 {
-                geometry.width = size.width;
-                geometry.height = size.height;
+            let mut current = state.current.lock().expect("window state lock poisoned");
+            if window.is_maximized()? {
+                current.geometry.maximized = true;
+            } else {
+                current.geometry = snapshot(window)?;
             }
             Ok(())
         })();
         if let Err(error) = result {
-            eprintln!("无法读取窗口尺寸：{error}");
+            eprintln!("无法读取窗口位置和大小：{error}");
         }
     }
     if matches!(event, WindowEvent::CloseRequested { .. }) {
@@ -113,17 +182,22 @@ pub fn save(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<WindowState>() else {
         return;
     };
-    let geometry = state
-        .geometry
-        .lock()
-        .expect("window geometry lock poisoned");
-    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let temp = state.path.with_extension("json.tmp");
-        std::fs::write(&temp, serde_json::to_vec(&*geometry)?)?;
-        std::fs::rename(temp, &state.path)?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        eprintln!("无法保存窗口尺寸：{error}");
+    let current = state.current.lock().expect("window state lock poisoned");
+    if current.remember {
+        if let Err(error) = state.write(current.remember, current.geometry) {
+            eprintln!("无法保存窗口位置和大小：{error}");
+        }
+    }
+}
+
+impl WindowState {
+    fn write(&self, remember: bool, geometry: Geometry) -> io::Result<()> {
+        let temp = self.path.with_extension("json.tmp");
+        let data = SavedWindow {
+            remember,
+            geometry: remember.then_some(geometry),
+        };
+        fs::write(&temp, serde_json::to_vec(&data)?)?;
+        fs::rename(temp, &self.path)
     }
 }

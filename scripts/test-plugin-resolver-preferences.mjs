@@ -1,4 +1,4 @@
-import { openRecommendations, selectCategorySource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
+import { openSettings, openRecommendations, selectCategorySource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
@@ -45,11 +45,18 @@ export async function testResolverPreferences({ page, dispatch, base, output, re
   await choose("记忆解析器失败").click();
   await page.getByRole("alert").filter({ hasText: "虚构解析失败" }).waitFor();
   assert.equal((await preferences())["playback-a.example"], ids[1], "Failed resolver choice cannot replace a working remembered choice");
+  assert((await dispatch({action:"library.progress.set",params:{pluginId:sourceId,mediaId:"route",playlistId:"main",episodeId:"b",positionSec:2,durationSec:6}})).ok);
   await chooseEpisode(page, '站点乙');
   await chooser.getByRole("heading", { name: "解析器 · playback-b.example", exact: true }).waitFor();
   assert.equal(await page.locator("video").count(), 0, "Prior manual selection must not follow a source to another page host");
   assert.equal(await chooser.getByRole("checkbox", { name: "记住这个站点的选择", exact: true }).isChecked(), false);
+  const resumed = page.waitForResponse(response => {
+    if (!response.url().endsWith('/__hpp_test_ipc')) return false;
+    const call = response.request().postDataJSON();
+    return call.action === 'library.progress.set' && call.params.pluginId === sourceId && call.params.episodeId === 'b';
+  });
   await choose(names[0]).click(); await playing();
+  assert((await resumed).request().postDataJSON().params.positionSec >= 2, 'Selecting a resolver restores the requested episode’s own position');
   assert.equal((await preferences())["playback-b.example"], undefined);
   await chooseEpisode(page, '站点甲'); await selected(names[1]); await playing();
   await chooseEpisode(page, '指定解析器'); await chooser.waitFor({ state: "hidden" }); await playing();
@@ -58,6 +65,8 @@ export async function testResolverPreferences({ page, dispatch, base, output, re
   await page.reload(); await openDetail();
   await chooseEpisode(page, '站点甲'); await selected(names[1]); await playing();
   // ContentPlayer (live) shares exactly the same selection and remember flow.
+  await page.getByRole("button", {name:"关闭面板",exact:true}).click();
+  await page.getByRole("button", {name:"返回",exact:true}).click();
   await rail.getByRole("button", { name: "首页", exact: true }).click();
   await selectCategorySource(page,"站点路由影院");
   await page.getByRole("button", { name: "直播 · 站点路由影院", exact: true }).click();
@@ -67,7 +76,7 @@ export async function testResolverPreferences({ page, dispatch, base, output, re
   await chooser.getByRole("status").filter({ hasText: "已记住" }).waitFor();
   assert.equal((await preferences())["playback-a.example"], ids[0]);
   assert((await dispatch({ action: "resolver.preferences.set", params: { host: "playback-b.example", pluginId: ids[1] } })).ok);
-  await rail.getByRole("button", { name: "设置", exact: true }).click();
+  await openSettings(page);
   const settings = page.locator('.hpp-resolver-preferences');
   await settings.locator('summary').click();
   await settings.getByRole('button', {name:'忘记 playback-a.example 的解析器',exact:true}).waitFor();
@@ -77,7 +86,7 @@ export async function testResolverPreferences({ page, dispatch, base, output, re
   await page.screenshot({ path: join(output, "resolver-preference-settings.png") });
   await settings.getByRole("button", { name: "清空解析器偏好", exact: true }).click();
   await settings.getByText(/暂无记住的站点/).waitFor(); assert.deepEqual(await preferences(), {});
-  await page.reload(); await rail.getByRole("button", { name: "设置", exact: true }).click();
+  await page.reload(); await openSettings(page);
   await settings.locator('summary').click();
   await settings.getByText(/暂无记住的站点/).waitFor();
   for (const id of [sourceId, ...ids, failingId]) assert((await dispatch({ action: "remove", params: { id } })).ok);

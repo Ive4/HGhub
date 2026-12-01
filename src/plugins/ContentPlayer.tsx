@@ -18,7 +18,7 @@ export default function ContentPlayer({ plugin, action, contentId, active = true
   const [media, setMedia] = useState<PreparedMedia | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [choices, setChoices] = useState<PreparedMedia["choices"] | null>(null);
   const prepare = async (reason: "play" | "refresh", chosen = selection.current) => {
-    const n = ++epoch.current; request.cancelAll(); setBusy(true); setError(""); setChoices(null);
+    const n = ++epoch.current; request.cancelAll(); setBusy(true); setError("");
     const previous = session.current;
     try {
       const { serverId, ...options } = chosen;
@@ -42,6 +42,7 @@ export default function ContentPlayer({ plugin, action, contentId, active = true
     } finally { if (epoch.current === n) setBusy(false); }
   };
   useEffect(() => {
+    setChoices(null);
     if (active) { refreshed.current = false; void prepare("play"); }
     else setMedia(null);
     return () => { epoch.current++; request.cancelAll(); if (session.current) releaseMedia(session.current.sessionId); session.current = null; };

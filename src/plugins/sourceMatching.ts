@@ -3,7 +3,7 @@ import { normalizedTitle } from "./searchModel";
 
 export interface SourceCandidate { pluginId: string; item: MediaItem }
 export interface SourceEpisode { playlistId: string; episode: Episode }
-export interface SourceStart { playlistId: string; episodeId: string; positionSec?: number }
+export interface SourceStart { playlistId?: string; episodeId: string; positionSec?: number }
 
 export function metadataCompatible(a: MediaItem, b: MediaItem) {
   return (a.year === undefined || b.year === undefined || a.year === b.year)

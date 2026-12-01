@@ -20,8 +20,22 @@ pub fn set_orientation(landscape: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn app_boot() -> Value {
-    json!({"strict_security":crate::network_policy::strict_security()})
+pub fn app_boot(app: tauri::AppHandle) -> Value {
+    #[cfg(desktop)]
+    let remember_window = crate::window_state::remember(&app);
+    #[cfg(mobile)]
+    let remember_window = { let _ = app; false };
+    json!({"strict_security":crate::network_policy::strict_security(), "remember_window": remember_window})
+}
+#[tauri::command]
+pub fn window_remember_set(app: tauri::AppHandle, remember: bool) -> Result<bool, String> {
+    #[cfg(desktop)]
+    return crate::window_state::set_remember(&app, remember);
+    #[cfg(mobile)]
+    {
+        let _ = (app, remember);
+        Err("当前平台不支持记住桌面窗口".into())
+    }
 }
 #[tauri::command]
 pub fn security_set(strict: bool) -> Result<bool, String> {

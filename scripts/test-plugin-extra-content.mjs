@@ -39,7 +39,17 @@ export async function testPluginExtraContent({ page, dispatch, root, base, outpu
   assert.equal(live["last.live.resolve"].reason, "refresh");
   assert.equal(live["last.live.resolve"].serverId, "signal:backup");
   assert(live["last.live.getProgrammes"].to > live["last.live.getProgrammes"].from);
+  const liveStage = page.locator(".cinema-live-stage");
+  const channelList = page.getByRole("region", { name: "频道", exact: true });
+  const screen = page.viewportSize();
+  const stageBounds = await liveStage.boundingBox(), channelBounds = await channelList.boundingBox();
+  assert(channelBounds.x >= stageBounds.x + stageBounds.width, "Desktop keeps the channel list next to playback");
   await page.screenshot({ path: join(output, "live-channel.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const narrowStage = await liveStage.boundingBox(), narrowChannels = await channelList.boundingBox();
+  assert(narrowChannels.y >= narrowStage.y + narrowStage.height, "Narrow layout stacks channels below playback");
+  assert(await channelList.evaluate(node => node.scrollWidth <= node.clientWidth), "Channel selection fits a narrow viewport");
+  await page.setViewportSize(screen);
   await page.getByRole("button", { name: "返回", exact: true }).click();
   assert.equal(await page.locator("video").count(), 0);
   await selectCategorySource(page,"虚构直播图文");
@@ -48,6 +58,12 @@ export async function testPluginExtraContent({ page, dispatch, root, base, outpu
   await page.getByRole("button", { name: /虚构纯文本/ }).waitFor();
   await page.getByRole("button", { name: /虚构图文正文/ }).click();
   await page.getByRole("heading", { name: "清洗后的图文", exact: true }).waitFor();
+  const readingPage = page.locator(".hpp-page:has(.cinema-article-reading):visible");
+  assert(await readingPage.evaluate(node => {
+    const heading = node.querySelector("h1").getBoundingClientRect();
+    const article = node.querySelector("article.hpp-article-detail").getBoundingClientRect();
+    return Math.abs(heading.left - article.left) <= 1;
+  }), "Article text aligns with its heading");
   await page.waitForFunction(() => document.querySelector(".hpp-article-html img")?.naturalWidth > 0);
   const markup = await page.locator(".hpp-article-html").evaluate(root => ({
     unsafe: root.querySelectorAll("script,iframe,style,form,input,svg,[style],[onclick],[onerror],[onload]").length,

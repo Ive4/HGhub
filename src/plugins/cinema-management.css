@@ -1,0 +1,231 @@
+.refined-page.cinema-management {
+  --management-glass: linear-gradient(145deg, #ffffff0b, transparent 65%), rgb(24 24 24 / 86%);
+  --management-control: rgb(255 255 255 / 7%);
+  --management-rim: inset 0 1px 0 #ffffff14;
+  --management-gutter: clamp(20px, 3vw, 48px);
+  background: radial-gradient(ellipse at 68% 0, #272727, transparent 72%), var(--p-bg);
+  color: var(--p-on);
+}
+
+.theme-light .refined-page.cinema-management {
+  --management-glass: linear-gradient(145deg, #fff, transparent 65%), rgb(255 255 255 / 76%);
+  --management-control: rgb(15 15 15 / 5%);
+  --management-rim: inset 0 1px 0 #fff;
+  background: radial-gradient(ellipse at 68% 0, #fff, transparent 72%), var(--p-bg);
+}
+
+.cinema-management .cinema-management-header { flex: none; display: flex; align-items: center; }
+.cinema-management > .cinema-management-header h1 {
+  min-width: 0;
+  font-size: clamp(24px, 2.4vw, 34px);
+  font-weight: 650;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.cinema-management .cinema-management-back {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--surface-border);
+  border-radius: 50%;
+  background: var(--management-control);
+  color: var(--p-on);
+}
+
+.cinema-settings > .cinema-management-header {
+  width: 100%;
+  max-width: 1256px;
+  margin-inline: auto;
+  padding-inline: var(--management-gutter) !important;
+}
+.cinema-settings > .cinema-settings-scroll {
+  padding: 0 var(--management-gutter) 28px;
+  scroll-padding-block: 12px;
+}
+.cinema-settings .refined-settings-grid { gap: clamp(14px, 2vw, 24px); }
+.cinema-settings .cinema-settings-plugin {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin: 2px 0 8px;
+  text-align: start;
+}
+.cinema-settings .cinema-settings-plugin:hover { background: var(--p-s2); }
+.cinema-settings .cinema-settings-plugin .text-on { font-size: 15px; font-weight: 650; }
+.cinema-settings .refined-settings-group > h2 {
+  margin-inline: 8px;
+  font-size: 14px;
+  color: var(--p-mut);
+}
+.cinema-settings .refined-settings-group > section > button:hover { background: var(--management-control); }
+.cinema-settings .settings-select { min-height: 36px; max-width: 100%; }
+.cinema-settings .hpp-resolver-preferences summary { min-height: 32px; line-height: 32px; }
+
+.hpp-plugins-page.cinema-management > .hpp-provider-tabs .plugin-management-segments {
+  display: flex;
+  padding: 4px;
+  gap: 4px;
+  border: 1px solid var(--surface-border);
+  border-radius: 999px;
+  background: var(--management-glass);
+  box-shadow: var(--management-rim);
+}
+.hpp-plugins-page.cinema-management > .hpp-provider-tabs { align-items: center; }
+.hpp-plugins-page.cinema-management > .hpp-provider-tabs[hidden] { display: none; }
+.hpp-plugins-page.cinema-management > .hpp-provider-tabs .plugin-management-segments > button {
+  min-height: 36px;
+  padding-inline: 14px;
+  border-radius: 999px;
+  background: transparent;
+}
+.hpp-plugins-page.cinema-management > .hpp-provider-tabs .plugin-management-segments > button[aria-pressed=true] {
+  background: var(--p-primary);
+  color: var(--p-on-primary);
+  font-weight: 650;
+}
+.hpp-plugins-page.cinema-management .plugin-quick-import { min-height: 38px; border-radius: 999px; }
+.hpp-plugins-page.cinema-management .plugin-mobile-import { margin-inline-start: auto; width: 44px; height: 44px; flex: none; }
+.hpp-plugins-page.cinema-management .refined-plugin-filter { background: var(--management-control); }
+.hpp-plugins-page.cinema-management .refined-plugin-list { padding-block: 16px; }
+.hpp-plugins-page.cinema-management .plugin-kind-tabs > button {
+  min-height: 34px;
+  border: 1px solid var(--surface-border);
+  border-radius: 999px;
+  background: var(--management-control);
+}
+.hpp-plugins-page.cinema-management .plugin-kind-tabs > button[aria-pressed=true] { background: var(--p-primary); color: var(--p-on-primary); }
+.hpp-plugins-page.cinema-management .source-roster-entry + .source-roster-entry { border-top-color: transparent; }
+.hpp-plugins-page.cinema-management .source-roster { display: grid; gap: 8px; }
+.hpp-plugins-page.cinema-management .source-roster .plugin-select { padding-inline: 10px 4px; }
+.hpp-plugins-page.cinema-management .source-group-members { margin-inline: 8px; }
+.hpp-plugins-page.cinema-management .source-roster-entry {
+  min-width: 0;
+  padding: 3px;
+  border-radius: 13px;
+}
+.hpp-plugins-page.cinema-management .source-roster-entry > .hpp-plugin {
+  background: transparent;
+}
+.hpp-plugins-page.cinema-management .source-roster-entry .hpp-plugin.is-selected {
+  background: var(--p-tint);
+}
+.hpp-plugins-page.cinema-management .source-group-expand { width: 44px; height: 44px; }
+
+.hpp-plugins-page.cinema-management .plugin-enable-switch,
+.hpp-plugins-page.cinema-management .plugin-enable-switch[aria-checked=true] {
+  display: grid;
+  flex: 0 0 44px;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  background: transparent;
+}
+.hpp-plugins-page.cinema-management .plugin-enable-switch::before {
+  content: "";
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--p-s4);
+}
+.hpp-plugins-page.cinema-management .plugin-enable-switch[aria-checked=true]::before { background: var(--p-primary); }
+.hpp-plugins-page.cinema-management .plugin-enable-switch::after { content: none; }
+.hpp-plugins-page.cinema-management .plugin-enable-switch span { left: 8px; top: 15px; border-radius: 50%; }
+.hpp-plugins-page.cinema-management .plugin-reorder-handle { height: 44px; }
+.hpp-plugins-page.cinema-management .plugin-source-status {
+  color: var(--p-mut);
+  font-size: 11px;
+}
+.hpp-plugins-page.cinema-management .plugin-source-status.failed,
+.hpp-plugins-page.cinema-management .plugin-source-status.incompatible { color: var(--p-danger); }
+
+.cinema-settings .cinema-settings-plugin,
+.cinema-settings .refined-settings-group > section,
+.hpp-plugins-page.cinema-management :is(
+  .source-roster-entry,.plugin-overview,.source-check-detail,.source-detail-progress,
+  .plugin-maintenance,.hpp-setting,.hpp-account,.hpp-actions,.hpp-form,.plugin-config-sync
+),
+.hpp-plugins-page.cinema-management .plugin-distribution-grid > section {
+  border: 1px solid var(--surface-border);
+  border-radius: 14px;
+  background: var(--management-glass);
+  box-shadow: var(--management-rim);
+}
+.hpp-plugins-page.cinema-management .plugin-options-column,
+.hpp-plugins-page.cinema-management .plugin-forms-column { min-width: 0; }
+.hpp-plugins-page.cinema-management .plugin-forms-column:empty { display: none; }
+.hpp-plugins-page.cinema-management .hpp-options:not(:has(.plugin-forms-column > *)) { grid-template-columns: minmax(0, 1fr); }
+.hpp-plugins-page.cinema-management :is(.hpp-setting,.hpp-form) :is(input,select,textarea) { min-width: 0; max-width: 100%; }
+.hpp-plugins-page.cinema-management :is(.hpp-setting,.hpp-form,.hpp-action-list) button { overflow-wrap: anywhere; }
+.hpp-plugins-page.cinema-management .hpp-logs { max-width: 100%; overflow: auto; }
+
+.hpp-plugins-page.cinema-management .plugin-distribution-grid {
+  width: 100%;
+  max-width: 1240px;
+  margin-inline: auto;
+  padding: clamp(12px, 2.5vw, 28px);
+  gap: clamp(12px, 2vw, 20px);
+}
+.hpp-plugins-page.cinema-management .plugin-distribution-grid > section {
+  grid-area: auto / 1 / auto / -1;
+  padding: clamp(14px, 2vw, 22px);
+  overflow-wrap: anywhere;
+}
+.hpp-plugins-page.cinema-management .plugin-distribution-grid :is(h2,h3) { color: var(--p-on); font-size: 16px; font-weight: 650; }
+.hpp-plugins-page.cinema-management .plugin-distribution-grid .hpp-section-title h2 { margin: 0; }
+.hpp-plugins-page.cinema-management .hpp-section-title > span { white-space: nowrap; }
+.hpp-plugins-page.cinema-management .hpp-distribution-preview { scroll-margin: 16px; }
+.hpp-plugins-page.cinema-management .hpp-distribution-preview h2:focus-visible { outline: 2px solid var(--p-primary); outline-offset: 3px; }
+.hpp-plugins-page.cinema-management .hpp-distribution-results p + p { margin-top: 8px; }
+.hpp-plugins-page.cinema-management .hpp-import-type label { border-radius: 999px; }
+.hpp-plugins-page.cinema-management .hpp-distribution-location input { min-height: 42px; }
+.hpp-plugins-page.cinema-management .hpp-subscription { flex-wrap: wrap; }
+.hpp-plugins-page.cinema-management .hpp-subscription > div { flex: 1 1 200px; min-width: 0; }
+.hpp-plugins-page.cinema-management .hpp-distribution-buttons button { max-width: 100%; }
+.hpp-plugins-page.cinema-management .plugin-config-sync { max-width: 690px; }
+.hpp-plugins-page.cinema-management .plugin-config-sync form { min-width: 0; }
+.hpp-plugins-page.cinema-management .plugin-sync-preview { background: var(--management-control); }
+
+@media (min-width: 901px) {
+  .hpp-plugins-page.cinema-management:not(.refined-mobile) .plugin-distribution-grid > :is(.hpp-import,.hpp-subscriptions) { grid-column: 1; }
+  .hpp-plugins-page.cinema-management:not(.refined-mobile) .plugin-distribution-grid > :is(.plugin-local-import,.hpp-update-queue) { grid-column: 2; }
+}
+
+.refined-mobile.cinema-management > .cinema-management-header {
+  min-height: 0;
+  padding: calc(var(--sat, 0px) + 8px) 16px 12px !important;
+}
+.refined-mobile.cinema-settings > .cinema-settings-scroll { padding-inline: 16px; }
+.refined-mobile.cinema-settings .cinema-settings-plugin { margin-bottom: 18px; }
+.refined-mobile.cinema-settings .settings-select,
+.refined-mobile.cinema-settings .hpp-resolver-preferences button,
+.refined-mobile.cinema-settings .hpp-resolver-preferences summary { min-height: 44px; }
+.refined-mobile.hpp-plugins-page.cinema-management > .hpp-provider-tabs .plugin-management-segments > button { min-height: 44px; padding-inline: 6px; }
+.refined-mobile.hpp-plugins-page.cinema-management .plugin-kind-tabs { display: flex; margin-bottom: 12px; }
+.refined-mobile.hpp-plugins-page.cinema-management .plugin-kind-tabs > button { min-height: 44px; }
+.refined-mobile.hpp-plugins-page.cinema-management .refined-plugin-list { padding: 0; }
+.refined-mobile.hpp-plugins-page.cinema-management .plugin-distribution-grid { display: flex; padding: 0; }
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-import,
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-preview { order: 0; }
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-location { flex-wrap: wrap; }
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-location input { width: 100%; }
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-import-type label,
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-buttons button,
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-form button,
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-setting button { min-height: 44px; }
+.refined-mobile.hpp-plugins-page.cinema-management .refined-plugin-filter,
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-location input,
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-form-field :is(input,select,textarea),
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-setting :is(input:not([type=checkbox]),select) { font-size: 16px; }
+.refined-mobile.hpp-plugins-page.cinema-management .plugin-config-sync { padding: 14px; }
+
+@media (max-width: 380px) {
+  .refined-mobile.hpp-plugins-page.cinema-management .plugin-config-sync form { grid-template-columns: minmax(0, 1fr); }
+  .refined-mobile.hpp-plugins-page.cinema-management .plugin-sync-mode { margin-block: 4px; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .refined-page.cinema-management,.theme-light .refined-page.cinema-management { --management-glass: var(--p-s1); }
+}

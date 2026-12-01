@@ -4,6 +4,52 @@
 .hg-watching .player-surface::after{display:none}
 .hg-detail-entry{background:transparent}
 .hg-player-ui button:focus-visible,.hg-detail-sheet button:focus-visible{outline:2px solid var(--p-primary);outline-offset:3px}
+.legacy-media-page,.desktop-dock-panel {
+  --player-dock-width: clamp(300px, 30vw, 420px);
+}
+.hg-player-ui .desktop-dock-panel {
+  border-left: 0;
+}
+.hg-player-ui .desktop-dock-panel.is-open {
+  border-left: 1px solid var(--surface-border);
+}
+.hg-player-ui .legacy-panel-heading {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--surface-border);
+}
+.hg-player-ui .legacy-panel-heading h2 {
+  flex: 1;
+  font-size: 17px;
+  font-weight: 700;
+}
+.hg-player-ui .legacy-panel-heading > button {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.hg-player-ui .legacy-panel-body {
+  padding: 16px 20px 24px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.hg-player-ui .legacy-panel-body select {
+  min-height: 40px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-sm);
+}
+.hg-player-ui .hg-player-sheet .legacy-panel-body .hpp-episodes button,
+.hg-player-ui .hg-player-sheet .legacy-panel-body .hpp-playlists button,
+.hg-player-ui .hg-player-sheet .legacy-panel-body select {
+  min-height: 44px;
+}
+@media (prefers-reduced-transparency: no-preference) {
+  .hg-player-ui .desktop-dock-panel {
+    background: linear-gradient(145deg, color-mix(in srgb, var(--p-on) 7%, transparent), transparent 55%),
+      color-mix(in srgb, var(--p-s1) 89%, transparent);
+    backdrop-filter: blur(22px);
+  }
+}
 .hg-player-ui.mode-preview{color:#fff}
 .mode-preview .player-surface{background:#000}
 .hg-preview-heading{position:absolute;inset:0 0 auto;z-index:20;padding:24px 28px;display:flex;align-items:center;justify-content:space-between;background:linear-gradient(#0007,transparent);color:#fff}
@@ -57,8 +103,6 @@
 .mode-full .desktop-control-row>.player-control:not(.primary-play){order:3}
 .mode-full .desktop-control-row>.player-control[aria-label="上一集"],.mode-full .desktop-control-row>.player-control[aria-label="下一集"]{order:0}
 .mode-full .player-volume-slider{width:68px}
-.mode-full .legacy-panel-heading h2{flex:1;font-size:17px;font-weight:700}
-.mode-full .legacy-panel-heading{padding:22px 20px 16px;border:0}
 .mode-full .legacy-panel-body{padding:8px 20px 24px}
 .hg-more-menu{display:flex;flex-direction:column;gap:14px}
 .hg-more-shortcuts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding-bottom:8px}
@@ -100,7 +144,7 @@
 .hg-episode-ranges button[aria-pressed=true]{color:var(--p-on);font-weight:700}
 .hg-episode-picker .hpp-episodes,.legacy-panel-body .hg-episode-picker .hpp-episodes{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:8px;margin:0}
 .hg-episode-picker .hpp-episodes button{position:relative;min-height:48px;border-radius:12px;background:var(--p-s3);font-size:14px;font-weight:600;padding:6px 2px}
-.hg-episode-picker .hpp-episodes button.selected{background:color-mix(in srgb,var(--p-primary) 14%,transparent);color:var(--p-primary)}
+.hg-episode-picker .hpp-episodes button.selected{background:var(--p-primary);color:var(--p-on-primary)}
 .hg-episode-picker button:disabled{opacity:.35;cursor:not-allowed}
 .hg-episode-picker .hpp-episodes i{position:absolute;top:5px;right:5px;font-size:6px;font-style:normal;letter-spacing:1px}
 .hg-episode-picker .hpp-episodes small{display:block;font-size:8px;font-weight:400}
@@ -111,6 +155,14 @@
 .hg-detail-sheet footer{padding:12px 24px 20px;background:var(--p-s1);flex-shrink:0}
 .hg-watch-action{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;min-height:46px;border-radius:16px;background:var(--p-primary);color:var(--p-on-primary);font-size:15px;font-weight:700}
 .hg-watch-action:disabled{opacity:.45}
+@supports (backdrop-filter:blur(12px)) {
+  .hg-detail-sheet,.hg-player-sheet {
+    background:color-mix(in srgb,var(--p-s1) 88%,transparent);
+    backdrop-filter:blur(22px);
+    box-shadow:inset 0 1px 0 #ffffff26,0 20px 70px #0005;
+  }
+  .hg-detail-sheet footer {background:transparent}
+}
 .hg-detail-secondary{margin:20px 0 4px;font-size:12px;color:var(--p-mut)}
 .hg-detail-secondary details{margin-top:16px;line-height:1.8}
 .hg-detail-secondary summary{cursor:pointer}
@@ -179,6 +231,19 @@
 /* Player drawers stay above the native landscape video stage. */
 .hg-player-sheet{height:72dvh;max-height:calc(100dvh - 40px - var(--sab,0px))}
 .hg-player-sheet .legacy-panel-body{overscroll-behavior:contain;touch-action:pan-y}
+.hg-detail-sheet {
+  --sheet-limit: min(790px, calc(100vh - 48px));
+  --sheet-limit: min(790px, calc(100dvh - 48px));
+  height: auto;
+  max-height: var(--sheet-limit);
+}
+.hg-detail-frame { height: auto; max-height: calc(var(--sheet-limit) - 2px); }
+.hg-detail-heading button { min-width: 44px; min-height: 44px; }
+.hg-detail-cover { width: clamp(80px, 12vw, 112px); }
+.hg-detail-hero h1 { font-size: clamp(21px, 2.1vw, 28px); }
+@media (max-width: 760px) {
+  .hg-detail-sheet { --sheet-limit: 88vh; --sheet-limit: 88dvh; }
+}
 @media(orientation:landscape){
   .plat-android .hg-player-sheet,.plat-ios .hg-player-sheet{height:76dvh}
   .hg-player-sheet .hg-episode-picker .hpp-episodes{grid-template-columns:repeat(auto-fill,minmax(60px,1fr))}

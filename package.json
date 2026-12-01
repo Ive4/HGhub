@@ -17,6 +17,7 @@
     "tauri": "tauri",
     "app:dev": "tauri dev",
     "app:build": "tauri build",
+    "windows:build": "rustup run stable-x86_64-pc-windows-msvc cmd.exe /d /c tauri build --bundles nsis --target x86_64-pc-windows-msvc",
     "android:init": "tauri android init",
     "android:icons": "node scripts/sync-android-icons.mjs",
     "android:dev": "tauri android dev",

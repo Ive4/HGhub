@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { IChevronDown, IChevronUp, IClose, IGrid, IRefresh, Logo } from "../icons";
-import { useHost } from "./HostContext";
+import { IClose, IGrid, IPlayF } from "../icons";
+import { libraryKey, useHost, type LibraryEntry, type LocalProgress } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
 import type { Category, MediaItem, Page, Section } from "./protocol";
 import { usePluginRequests } from "./usePluginRequests";
@@ -9,6 +9,8 @@ import { Notice, type OpenMedia } from "./BrowsePages";
 import { useStore } from "../store";
 import { useAssetUrls } from './MediaCards';
 import { readMetadata } from './metadataCache';
+import { fmtTime } from "../format";
+import "./cinema-home.css";
 
 type QueueItem = { plugin: InstalledPlugin; item: MediaItem };
 type SourcePage = { method: string; args: Record<string, unknown>; cursor?: string; done: boolean; seen: Set<string> };
@@ -21,8 +23,10 @@ const shuffle = <T,>(items: T[]) => {
 export const playbackSources = (sources: InstalledPlugin[]) => sources.filter(p => p.methods.includes("media.resolvePlayback") && ["feed.list", "home.getSections", "catalog.list"].some(m => p.methods.includes(m)));
 
 export default function ImmersiveHome(props: { open: OpenMedia; manage: () => void; settings: () => void; active?: boolean }) {
-  const { prefs, sources, ready } = useHost();
+  const { prefs, sources, ready, library, plugins } = useHost();
+  const app = useStore();
   const [started, setStarted] = useState(false);
+  const [selecting, setSelecting] = useState(false);
   const active = props.active !== false;
   const [visited, setVisited] = useState(active);
   useEffect(() => { if (active) setVisited(true); }, [active]);
@@ -30,8 +34,39 @@ export default function ImmersiveHome(props: { open: OpenMedia; manage: () => vo
   const available = playbackSources(sources);
   const hasSelection = prefs.homeMode === "all" ? available.length > 0 : available.some(p => prefs.homeIds.includes(p.meta.id));
   if (!active && !visited) return null;
-  if (!prefs.homeAutoPlay && !started) return <div className="legacy-home bg-black flex flex-col items-center justify-center gap-4 text-white/60 text-xs"><Logo size={42}/>{!ready ? <p>正在加载…</p> : <>{hasSelection && <button className="rounded-full px-5 py-2 bg-white/10" onClick={() => setStarted(true)}>开始首页播放</button>}<button onClick={available.length ? props.settings : props.manage}>{available.length ? "选择片源" : "添加片源"}</button></>}</div>;
-  return <HomePlayback {...props}/>;
+  const paused = !prefs.homeAutoPlay && !started;
+  const recent = library.filter((entry): entry is LibraryEntry & { lastProgress: LocalProgress } =>
+    !!entry.lastProgress && (prefs.mature || !plugins.find(p=>p.meta.id===entry.pluginId)?.meta.mature))
+    .sort((a,b)=>b.lastProgress.at-a.lastProgress.at).slice(0,3);
+  const showRecent = active && !app.watching && !app.fs && !app.clean && recent.length > 0;
+  const choose = () => setSelecting(true);
+  return <div className={"cinema-home"+(showRecent?" has-history":"")}>
+    <div className="cinema-home-stage">
+      {paused ? <div className="cinema-home-empty">{!ready ? <p>正在加载…</p> : <>
+        <h1>{hasSelection?"首页播放已暂停":available.length?"选择首页片源":"添加片源后开始观看"}</h1>
+        {hasSelection && <button aria-label="开始首页播放" title="开始首页播放" onClick={() => setStarted(true)}><IPlayF size={22}/></button>}
+        <button onClick={available.length ? choose : props.manage}>{available.length ? "选择片源" : "添加片源"}</button>
+      </>}</div> : <HomePlayback {...props} settings={choose}/>}
+    </div>
+    {showRecent && <section className="cinema-history" aria-label="继续观看"><h2>继续观看</h2><div className="cinema-history-list">{recent.map(entry=>{
+      const source = sources.find(p=>p.meta.id===entry.pluginId);
+      const {playlistId,episodeId} = entry.lastProgress;
+      return <ResumeCard key={libraryKey(entry.pluginId,entry.mediaId)} entry={entry} available={!!source} artwork={!paused && !!source}
+        onClick={()=>source ? app.push({kind:"media",pluginId:entry.pluginId,mediaId:entry.mediaId,start:{playlistId,episodeId}}) : props.open(entry.pluginId,entry.mediaId)}/>;
+    })}</div></section>}
+    {selecting && active && <SourcePicker plugins={available} close={()=>setSelecting(false)} manage={props.manage}/>}
+  </div>;
+}
+
+function ResumeCard({ entry, available, artwork, onClick }: {entry: LibraryEntry & {lastProgress: LocalProgress}; available: boolean; artwork: boolean; onClick: () => void}) {
+  const cover = entry.item.backdrop || entry.item.cover;
+  const [url] = useAssetUrls(entry.pluginId, artwork && cover ? [cover] : []);
+  const {positionSec,durationSec} = entry.lastProgress;
+  return <button className="cinema-resume" onClick={onClick} aria-label={`${available?"继续观看":"来源不可用"} · ${entry.item.title}`}>
+    <span className="cinema-thumb">{url ? <><img src={url} alt=""/>{available && <span className="cinema-thumb-play"><IPlayF size={12}/></span>}</> : <IPlayF size={19}/>}</span>
+    <span><strong>{entry.item.title}</strong><small>{!available?"来源不可用":durationSec && durationSec>positionSec ? `剩余 ${Math.ceil((durationSec-positionSec)/60)} 分钟` : `看到 ${fmtTime(positionSec)}`}</small>
+    {!!durationSec && <progress aria-label="观看进度" max={durationSec} value={positionSec}/>}</span>
+  </button>;
 }
 
 function HomePlayback({ open, manage, settings, active = true }: { open: OpenMedia; manage: () => void; settings: () => void; active?: boolean }) {
@@ -112,8 +147,8 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
     return () => clearTimeout(timer);
   }, [active, after?.plugin.meta.id, after?.plugin.revision, after?.item.id]);
   return <div className="legacy-home">
-    {current ? <PluginMediaDetail key={JSON.stringify([current.plugin.meta.id,current.plugin.revision,current.item.id])} active={active} plugin={current.plugin} mediaId={current.item.id} entryEpisodeId={current.item.entryEpisodeId} entryItem={current.item} manage={manage} onSwitch={(pluginId,mediaId,start)=>app.push({kind:"media",pluginId,mediaId,start})} presentation={{mode:"preview",title:current.item.title,queueIndex:index,total:queue.length,onNext:index+1<queue.length||more?next:undefined,onPrevious:index?previous:undefined,nextPreview:after?{title:after.item.title,poster:afterPoster}:undefined,previousPreview:before?{title:before.item.title,poster:beforePoster}:undefined}}/>
-      : <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-4 text-white/60 text-xs"><Logo size={42}/><p>{busy?"正在加载…":available.length?"暂无可播放内容":"添加片源后开始观看"}</p>{!busy&&<button className="rounded-full px-5 py-2 bg-white/10" onClick={available.length?settings:manage}>{available.length?"选择片源":"添加片源"}</button>}</div>}
+    {current ? <PluginMediaDetail key={JSON.stringify([current.plugin.meta.id,current.plugin.revision,current.item.id])} active={active} plugin={current.plugin} mediaId={current.item.id} entryEpisodeId={current.item.entryEpisodeId} entryItem={current.item} manage={manage} onSwitch={(pluginId,mediaId,start)=>app.push({kind:"media",pluginId,mediaId,start})} presentation={{mode:"preview",onChooseSource:settings,title:current.item.title,queueIndex:index,total:queue.length,onNext:index+1<queue.length||more?next:undefined,onPrevious:index?previous:undefined,nextPreview:after?{title:after.item.title,poster:afterPoster}:undefined,previousPreview:before?{title:before.item.title,poster:beforePoster}:undefined}}/>
+      : <div className="cinema-home-empty"><h1>{busy?"正在加载…":available.length?"暂无可播放内容":"添加片源后开始观看"}</h1>{!busy&&<button onClick={available.length?settings:manage}>{available.length?"选择片源":"添加片源"}</button>}</div>}
     {!!Object.keys(errors).length&&<details className="hpp-home-errors"><summary>{Object.keys(errors).length} 个片源暂不可用</summary>{Object.values(errors).map(e=><Notice key={e} error={e}/>)}<button onClick={()=>void load()}>重试片源</button></details>}
   </div>;
 }

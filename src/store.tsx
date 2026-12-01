@@ -12,12 +12,14 @@ function useApplication() {
   const [startPage, setStartPage] = useState<Tab>(() => { const value = read<string>("hpp.startPage", "home"); return ["home", "search", "category", "profile"].includes(value) ? value as Tab : "home"; });
   const [cardColumns, setCardColumns] = useState<number>(() => { const value = read<number>("hpp.cardColumns", 0); return [4, 5, 6, 7, 8].includes(value) ? value : 0; });
   const [tab, setTabRaw] = useState<Tab>(startPage), [stack, setStack] = useState<Page[]>([]);
-  const [muteOnStartup, setMuteOnStartup] = useState(() => read<boolean>("hpp.startMuted", true) !== false);
+  const [muteOnStartup, setMuteOnStartup] = useState(() => read<boolean>("hpp.startMuted", false) === true);
   const [volume, setVolume] = useState(() => { const v = read("hpp.volume", 0.7); return typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.7; });
   const [watching, setWatching] = useState(false);
   const [muted, setMuted] = useState(muteOnStartup);
   const [theater, setTheater] = useState(false), [fs, setFs] = useState(false), [clean, setClean] = useState(false);
   const [strictSecurity, setStrict] = useState(true), [strictSecurityReady, setSecurityReady] = useState(false), [securityPending, setPending] = useState(false);
+  const [rememberWindow, updateRememberWindow] = useState<boolean | null>(null);
+  const [windowPreferencePending, setWindowPreferencePending] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     document.documentElement.classList.toggle("theme-light", theme === "light"); document.documentElement.style.colorScheme = theme;
@@ -27,13 +29,29 @@ function useApplication() {
     try { localStorage.setItem("hpp.startPage", JSON.stringify(startPage)); localStorage.setItem("hpp.cardColumns", JSON.stringify(cardColumns)); }
     catch { setError("无法保存应用偏好"); }
   }, [startPage, cardColumns]);
-  useEffect(() => { void invoke<{strict_security:boolean}>("app_boot").then(v => { setStrict(v.strict_security); setSecurityReady(true); }).catch(() => setError("无法读取网络设置")); }, []);
+  useEffect(() => {
+    void invoke<{ strict_security: boolean; remember_window: boolean }>("app_boot").then(v => {
+      setStrict(v.strict_security);
+      setSecurityReady(true);
+      updateRememberWindow(v.remember_window);
+    }).catch(() => setError("无法读取启动设置"));
+  }, []);
   const setStrictSecurity = useCallback(async (strict: boolean) => { setPending(true); try { setStrict(await invoke<boolean>("security_set", { strict })); } finally { setPending(false); } }, []);
+  const setRememberWindow = useCallback(async (remember: boolean) => {
+    setWindowPreferencePending(true);
+    try { updateRememberWindow(await invoke<boolean>("window_remember_set", { remember })); }
+    finally { setWindowPreferencePending(false); }
+  }, []);
   const setTab = useCallback((tab: Tab) => { setTabRaw(tab); setStack([]); }, []);
+  const openSettings = useCallback(() => setStack(pages => {
+    const index = pages.findIndex(page => page.kind === "settings");
+    if (index < 0) return [...pages, { kind: "settings", key: crypto.randomUUID() }];
+    return index === pages.length - 1 ? pages : pages.slice(0, index + 1);
+  }), []);
   const push = useCallback((p: PageInput) => setStack(old => [...old, { ...p, key: crypto.randomUUID() }]), []);
   const replace = useCallback((p: PageInput) => setStack(old => [...old.slice(0, -1), { ...p, key: crypto.randomUUID() }]), []);
   const pop = useCallback(() => setStack(old => old.slice(0, -1)), []);
-  return { watching, setWatching, platform, theme, setTheme, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, error };
+  return { watching, setWatching, platform, theme, setTheme, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, openSettings, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, rememberWindow, setRememberWindow, windowPreferencePending, error };
 }
 const Context = createContext<ReturnType<typeof useApplication>>(null!);
 export const useStore = () => useContext(Context);

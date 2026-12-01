@@ -5,6 +5,7 @@ import { useHost } from "./HostContext";
 import { usePluginRequests } from "./usePluginRequests";
 import MediaCards, { useAssetUrls } from "./MediaCards";
 import { Notice, type OpenMedia } from "./BrowsePages";
+import "./cinema-content.css";
 
 type CloudKind = "favorites" | "likes" | "history" | "following";
 type Folder = { id: string; label: string; count?: number };
@@ -42,14 +43,24 @@ export default function CloudLibrary({ plugin: p, open }: { plugin: InstalledPlu
     catch (e) { setError(pluginError(e)); } finally { setBusy(false); }
   };
   useEffect(() => { void load("favorites"); return () => { epoch.current++; request.cancelAll(); }; }, [p.meta.id, p.revision]);
-  return <div className="hpp-cloud-library"><Notice error={error}/><div className="hpp-source-tabs">
+  return <div className="hpp-cloud-library"><Notice error={error}/><div className="hpp-source-tabs" role="group" aria-label="云端片库列表">
     {([["favorites", "云端收藏"], ["likes", "云端点赞"], ["history", "云端历史"]] as const).map(([id, label]) => <button key={id} disabled={busy} aria-pressed={kind === id} onClick={() => void load(id)}>{label}</button>)}
     {p.methods.includes("library.listFollowing") && <button disabled={busy} aria-pressed={kind === "following"} onClick={() => void load("following")}>云端关注</button>}
   </div>
-    {kind === "favorites" && folders.length > 0 && <label>收藏目录<select aria-label={`${p.meta.name}收藏目录`} value={folderId} disabled={busy} onChange={e => void load("favorites", undefined, e.target.value)}><option value="">全部收藏</option>{folders.map(f => <option key={f.id} value={f.id}>{f.label}{f.count === undefined ? "" : ` · ${f.count}`}</option>)}</select></label>}
-    {kind === "following" ? <>{following?.items.map(author => <FollowingAuthor key={author.id} plugin={p} author={author} removed={() => setFollowing(old => old ? { ...old, items: old.items.filter(a => a.id !== author.id) } : old)}/>)}{following?.next && <button disabled={busy} onClick={() => void load(kind, following.next || undefined)}>更多关注</button>}</>
-      : <><MediaCards pluginId={p.meta.id} items={page?.items || []} open={i => open(p.meta.id, i.id)}/>{page?.next && <button disabled={busy} onClick={() => void load(kind, page.next || undefined, folderId)}>更多云端条目</button>}{!!page?.items.length && <button disabled={busy} onClick={() => void importPage()}>本页导入到本地片库</button>}</>}
-    {busy && <p role="status">正在读取云端片库…</p>}{notice && <p role="status">{notice}</p>}
+    {kind === "favorites" && folders.length > 0 && <label className="cinema-cloud-folder">收藏目录<select aria-label={`${p.meta.name}收藏目录`} value={folderId} disabled={busy} onChange={e => void load("favorites", undefined, e.target.value)}><option value="">全部收藏</option>{folders.map(f => <option key={f.id} value={f.id}>{f.label}{f.count === undefined ? "" : ` · ${f.count}`}</option>)}</select></label>}
+    {kind === "following" ? <>
+      <div className="cinema-following-list">{following?.items.map(author => <FollowingAuthor key={author.id} plugin={p} author={author} removed={() => setFollowing(old => old ? { ...old, items: old.items.filter(a => a.id !== author.id) } : old)}/>)}</div>
+      {following?.next && <button disabled={busy} onClick={() => void load(kind, following.next || undefined)}>更多关注</button>}
+    </> : <>
+      <MediaCards pluginId={p.meta.id} items={page?.items || []} open={i => open(p.meta.id, i.id)}/>
+      <div className="cinema-content-actions">
+        {page?.next && <button disabled={busy} onClick={() => void load(kind, page.next || undefined, folderId)}>更多云端条目</button>}
+        {!!page?.items.length && <button disabled={busy} onClick={() => void importPage()}>本页导入到本地片库</button>}
+      </div>
+    </>}
+    {busy && <p role="status" className="cinema-content-state">正在读取云端片库…</p>}
+    {!busy && !error && (kind === "following" ? following?.items.length === 0 : page?.items.length === 0) && <p className="cinema-content-state">此列表暂无条目。</p>}
+    {notice && <p role="status" className="cinema-content-state">{notice}</p>}
   </div>;
 }
 function merge<T extends { id: string }>(a: T[], b: T[]) { const ids = new Set(a.map(i => i.id)); return [...a, ...b.filter(i => { if (ids.has(i.id)) return false; ids.add(i.id); return true; })]; }

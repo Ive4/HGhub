@@ -17,7 +17,8 @@ export async function testPluginFeed({page,dispatch,root,base,output,report,rail
  assert.equal((await inspect())['last.media.resolvePlayback'].playlistId,undefined);
  await page.getByRole('button',{name:'本地收藏',exact:true}).click();await page.getByRole('button',{name:'取消本地收藏',exact:true}).waitFor();
  const saved=page.waitForResponse(r=>r.url().endsWith('/__hpp_test_ipc')&&r.request().postDataJSON().action==='library.progress.set'&&r.request().postDataJSON().params.positionSec>=2);
- await page.evaluate(()=>{const v=document.querySelector('video');v.currentTime=2;v.dispatchEvent(new Event('timeupdate'));v.pause();});await saved;
+ await page.waitForFunction(()=>document.querySelector('video')?.currentTime>=2);
+ await page.locator('video').click();await saved;
  assert((await progress('feed:direct','entry:real')).positionSec>=2);
  await next().click();await page.getByRole('alert').filter({hasText:'虚构分页失败'}).waitFor();assert(await page.locator('video').count());
  const fallbackReady=page.waitForResponse(r=>r.url().endsWith('/__hpp_test_ipc')&&r.request().postDataJSON().action==='media.prepare'&&r.request().postDataJSON().params.args.episodeId==='episode:real');

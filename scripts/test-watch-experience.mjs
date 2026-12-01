@@ -1,3 +1,4 @@
+import { openSettings } from "./frontend-navigation.mjs";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -8,15 +9,23 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await mkdir(output, { recursive: true });
   const code = `export const meta={id:"fixture.experience",name:"光影放映室",version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
     export default hg=>{
-      const item=(i)=>({id:"film-"+i,title:["城市的另一面","山海之间","有风的日子"][i],entryEpisodeId:"episode-1",cover:${JSON.stringify(base)}+"/cover.svg",type:"short",year:2026,score:9.4,tags:["都市","成长","治愈"],episodeCount:79,description:"在城市与山海之间，几个年轻人重新发现生活的方向。一段关于相遇与陪伴的故事，从此刻开始。"});
+      const item=(i)=>({id:"film-"+i,title:["城市的另一面","山海之间","有风的日子","往期节目","分集记录"][i],entryEpisodeId:"episode-1",cover:${JSON.stringify(base)}+"/cover.svg",type:"short",year:2026,score:9.4,tags:["都市","成长","治愈"],episodeCount:79,description:"在城市与山海之间，几个年轻人重新发现生活的方向。一段关于相遇与陪伴的故事，从此刻开始。"});
       const episodes=Array.from({length:79},(_,i)=>({id:"episode-"+(i+1),index:i+1,label:"第"+(i+1)+"集",locked:i===78,lockReason:i===78?"暂不可用":undefined}));
       return {feed:{list(){return {items:[item(0),item(1),item(2)],next:null};}},
         search:{search(){return {items:[item(0)],next:null};}},
         catalog:{getCategories(){return [{id:"short",label:"短剧"}];},list(){return {items:[item(0),item(1)],next:null};}},
         home:{getSections(){return {items:[{id:"featured",title:"精选作品",layout:"row",items:[item(0),item(1)]}],next:null};}},
-        media:{getDetail({id}){return {...item(Number(id.split("-")[1])),playlists:[{id:"main",label:"正片",episodes}]};},resolvePlayback(){return {streams:[{url:${JSON.stringify(base)}+"/clip.mp4",format:"progressive",label:"原画"}]};}}};};`;
+        media:{getDetail({id}){return {...item(Number(id.split("-")[1])),playlists:[{id:"main",label:"正片",episodes}]};},resolvePlayback({mediaId,episodeId,playlistId}){
+          if(mediaId==="film-3" && (playlistId!==undefined || episodeId!=="entry-direct"))throw new Error("Direct episode identity changed");
+          if(mediaId==="film-4" && (playlistId!=="main" || episodeId!=="episode-2"))throw new Error("Playlist episode identity changed");
+          return {streams:[{url:${JSON.stringify(base)}+"/clip.mp4",format:"progressive",label:"原画"}]};}}};};`;
   const imported = await dispatch({ action: "import", params: { code } });
   assert(imported.ok, JSON.stringify(imported));
+  for (const [id,title,episodeId,playlistId] of [["film-3","往期节目","entry-direct",undefined],["film-4","分集记录","episode-2","main"]]) {
+    const pluginId="fixture.experience";
+    assert((await dispatch({action:"library.put",params:{pluginId,item:{id,title}}})).ok);
+    assert((await dispatch({action:"library.progress.set",params:{pluginId,mediaId:id,episodeId,playlistId,positionSec:2,durationSec:6}})).ok);
+  }
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   await page.evaluate(() => localStorage.setItem("hpp.preferences", JSON.stringify({ autoNext: false })));
@@ -33,6 +42,20 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
     assert(r.x >= canvas.x && r.y >= canvas.y && r.x+r.width <= canvas.x+canvas.width+1 && r.y+r.height <= canvas.y+canvas.height+1, selector+" remains in canvas");
   }
   await shot(page, "desktop-home");
+  const fullAction=button(page,"播放正片");
+  assert.equal(await fullAction.innerText(),"","primary play action is icon only");
+  const previewUrl=await page.locator(".mode-preview video").getAttribute("src");
+  await fullAction.click();
+  await page.locator(".mode-full video").waitFor();
+  assert.equal(await page.locator(".mode-full video").getAttribute("src"),previewUrl);
+  await button(page,"返回").click();
+  for(const name of ["往期节目","分集记录"]){
+    await button(page,"继续观看 · "+name).click();
+    await page.waitForFunction(()=>document.querySelector(".mode-full video")?.currentTime>=2);
+    assert.equal(await page.locator("dialog[open]").count(),0,"history card resumes without a detail gate");
+    await button(page,"返回").click();
+  }
+  report.passed.push("Icon-only preview action preserves the session, home history resumes both direct-feed and playlist episode identities at the saved time");
   const src = await page.locator("video").getAttribute("src");
   await page.locator("video").click();
   await page.waitForFunction(() => document.querySelector("video").paused);
@@ -48,7 +71,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(page, "作品详情").click();
   await start(page);
   assert.equal(await page.locator("video").getAttribute("src"), src, "preview session survives entry to full playback");
-  assert.equal(await page.locator(".win-titlebar,.win-rail").count(), 0);
+  await page.locator(".win-titlebar").waitFor({state:"detached"});
   const full = await page.locator(".win-main").boundingBox();
   assert.deepEqual(full, { x: 0, y: 0, width: 1180, height: 820 });
   await page.locator("video").hover();
@@ -64,7 +87,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await shot(page, "desktop-playing");
   await button(page, "更多").click();
   await button(page, "画质与线路").click();
-  await button(page, "刷新播放").waitFor();
+  await button(page.getByRole("complementary", { name: "画质与线路", exact: true }), "刷新播放").waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await page.locator(".mode-full").count(), 1, "Escape closes menu first");
   await page.locator("video").hover();
@@ -84,14 +107,14 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await page.locator(".mode-preview").waitFor();
   assert.equal(await details(page).count(), 0, "exit returns directly to home");
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "分类", exact: true }).click();
-  await page.locator(".legacy-row-card").first().click();
+  await page.locator(".category-listing .hpp-media-card").first().click();
   await details(page).waitFor();
   assert.equal(await page.locator("video:visible").count(), 0, "category opens details without autoplay");
   assert(await page.locator(".mode-preview video").evaluate(v => v.paused), "retained homepage video pauses while browsing");
-  assert(await page.locator(".hpp-category-preview").count() > 0, "origin remains mounted behind detail");
+  assert(await page.locator(".category-listing").count() > 0, "origin remains mounted behind detail");
   await start(page);
   await button(page, "返回").click();
-  await page.locator(".hpp-category-preview").first().waitFor();
+  await page.locator(".category-listing").first().waitFor();
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "搜索", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("城市");
   await page.getByRole("textbox", { name: "搜索所有插件" }).press("Enter");
@@ -101,7 +124,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(details(page), "本地收藏").click();
   await button(details(page), "取消本地收藏").waitFor();
   await button(details(page), "关闭详情").click();
-  await page.getByRole("navigation", { name: "主导航" }).locator(".win-account").click();
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "我的片库", exact: true }).click();
   await button(page, "查看作品").first().click();
   await details(page).waitFor();
   assert.equal(await page.locator("video:visible").count(), 0, "favorites opens details");
@@ -111,7 +134,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await details(page).waitFor();
   assert.equal(await page.locator("video:visible").count(), 0, "history opens details");
   await button(details(page), "关闭详情").click();
-  await page.getByRole("navigation",{name:"主导航"}).getByRole("button",{name:"设置",exact:true}).click();
+  await openSettings(page);
   await page.getByRole("button",{name:/代理访问/}).click();
   const proxyDialog=page.getByRole("dialog",{name:"代理访问"});
   await button(proxyDialog,"自定义").click();
@@ -137,10 +160,11 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(details(mobile), "第1集").waitFor();
   await shot(mobile, "mobile-detail-light");
   await start(mobile);
-  assert.equal(await mobile.locator(".hg-tabbar").count(), 0);
+  await mobile.locator(".hg-tabbar").waitFor({state:"detached"});
   await shot(mobile, "mobile-playing");
   await button(mobile, "更多").click();
-  await mobile.getByLabel("播放速度", { exact: true }).selectOption("1.5");
+  const playbackMenu = mobile.getByRole("dialog", { name: "更多播放选项", exact: true });
+  await playbackMenu.getByLabel("播放速度", { exact: true }).selectOption("1.5");
   assert.equal(await mobile.locator("video").evaluate(v => v.playbackRate), 1.5);
   await shot(mobile, "mobile-more");
   await button(mobile, "关闭面板").click();
@@ -157,12 +181,12 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(mobile, "返回").click();
   await mobile.locator(".hg-tabbar").waitFor();
   await button(mobile.locator(".hg-tabbar"), "分类").click();
-  await mobile.locator(".legacy-row-card").first().click();
+  await mobile.locator(".category-listing .hpp-media-card").first().click();
   await details(mobile).waitFor();
   assert.equal(await mobile.locator("video:visible").count(), 0);
   assert(await mobile.locator(".mode-preview video").evaluate(v => v.paused));
   await button(details(mobile), "关闭详情").click();
-  await mobile.locator(".hpp-category-preview").first().waitFor();
+  await mobile.locator(".category-listing").first().waitFor();
   await context.close();
   assert.deepEqual(errors, []);
   report.passed.push("Mobile: home-only preview, themed bottom detail sheet, full playback hides navigation, speed/menu/lock, direct return and category detail gate");

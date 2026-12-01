@@ -11,6 +11,7 @@ import CommentsPanel from "./CommentsPanel";
 import MediaInteractions from "./MediaInteractions";
 import { pluginProgressReporter } from "./progressReporter";
 import { IStar, IStarF, IMore, IClose } from "../icons";
+import "./cinema-content.css";
 
 export default function FeedPage({ plugin, onBack, active, openMedia }: {
   plugin: InstalledPlugin; onBack: () => void; active: boolean; openMedia: (mediaId: string) => void;
@@ -44,10 +45,34 @@ export default function FeedPage({ plugin, onBack, active, openMedia }: {
   const previous = () => setIndex(i => Math.max(0, i - 1));
   const current = page?.items[index];
   const app=useStore();
-  return <div className="legacy-home">{current ? <PluginMediaDetail key={current.id} plugin={plugin} mediaId={current.id} entryEpisodeId={current.entryEpisodeId} entryItem={current} active={active} onBack={onBack} manage={()=>app.push({kind:"plugins",focusId:plugin.meta.id})} onSwitch={(pluginId,mediaId,start)=>app.push({kind:"media",pluginId,mediaId,start})} presentation={{title:current.title,onNext:page?.next||index+1<(page?.items.length||0)?next:undefined,onPrevious:index?previous:undefined,queueIndex:index,total:page?.items.length}}/>:<div className="hpp-empty"><button onClick={onBack}>返回</button><Notice error={error}/>{busy?"正在读取信息流…":"暂无信息流"}<button onClick={()=>void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</button></div>}{current && error && <div className="hpp-home-errors"><Notice error={error}/><button disabled={busy} onClick={()=>void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</button></div>}</div>;
+  return <div className="legacy-home cinema-feed">
+    {current ? <PluginMediaDetail key={current.id} plugin={plugin} mediaId={current.id}
+      entryEpisodeId={current.entryEpisodeId} entryItem={current} active={active} onBack={onBack}
+      manage={() => app.push({kind:"plugins",focusId:plugin.meta.id})}
+      onSwitch={(pluginId,mediaId,start) => app.push({kind:"media",pluginId,mediaId,start})}
+      presentation={{
+        mode:"feed", title:current.title, queueIndex:index, total:page?.items.length,
+        onNext:page?.next || index + 1 < (page?.items.length || 0) ? next : undefined,
+        onPrevious:index ? previous : undefined,
+      }}
+    /> : <div className="cinema-feed-empty">
+      <button onClick={onBack}>返回</button>
+      <div>
+        <h1>{plugin.meta.name} · 信息流</h1>
+        <Notice error={error}/>
+        {busy && <p role="status">正在读取信息流…</p>}
+        {!busy && !error && <p>暂无信息流</p>}
+        {!busy && <button onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</button>}
+      </div>
+    </div>}
+    {current && error && <div className="hpp-home-errors">
+      <Notice error={error}/>
+      <button disabled={busy} onClick={() => void load(failedCursor.current,advanceAfterRetry.current)}>重试信息流</button>
+    </div>}
+  </div>;
 }
 
 export function FeedEntry({plugin,item,active,onEnded,openMedia,immersive=false}:{plugin:InstalledPlugin;item:MediaItem;active:boolean;onEnded:()=>void;openMedia:(id:string)=>void;immersive?:boolean}) {
  const app=useStore();
- return <PluginMediaDetail plugin={plugin} mediaId={item.id} entryEpisodeId={item.entryEpisodeId} entryItem={item} active={active} manage={()=>app.push({kind:"plugins",focusId:plugin.meta.id})} onSwitch={(id,mediaId)=>app.push({kind:"media",pluginId:id,mediaId})} presentation={{title:item.title,onNext:onEnded}}/>;
+ return <PluginMediaDetail plugin={plugin} mediaId={item.id} entryEpisodeId={item.entryEpisodeId} entryItem={item} active={active} manage={()=>app.push({kind:"plugins",focusId:plugin.meta.id})} onSwitch={(id,mediaId)=>app.push({kind:"media",pluginId:id,mediaId})} presentation={{mode:"feed",title:item.title,onNext:onEnded}}/>;
 }

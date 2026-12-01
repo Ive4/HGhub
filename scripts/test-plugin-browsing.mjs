@@ -3,9 +3,23 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+const sourcePage = strip => strip.evaluate(nav => {
+  const bounds = nav.getBoundingClientRect();
+  const center = (bounds.left + bounds.right) / 2;
+  const visible = Array.from(nav.querySelectorAll("button"), button => ({ button, box: button.getBoundingClientRect() }))
+    .filter(({ box }) => box.left >= bounds.left - 1 && box.right <= bounds.right + 1)
+    .sort((a, b) => Math.abs(a.box.x + a.box.width / 2 - center) - Math.abs(b.box.x + b.box.width / 2 - center));
+  return { position: nav.scrollLeft, middle: visible[0].button.title, selected: nav.querySelector('[aria-pressed="true"]').title };
+});
+
 export async function testPluginBrowsing({ page, dispatch, root, output, report, rail }) {
   const template = await readFile(join(root, "src-tauri/crates/hpp/tests/fixtures/browsing.js"), "utf8");
   const ids = ["fixture.browse-a", "fixture.browse-b"], names = ["分页影院甲", "分页影院乙"];
+  for (let i = 1; i <= 18; i++) {
+    const suffix = String(i).padStart(2, "0");
+    ids.push("fixture.browse-strip-" + suffix);
+    names.push("分类切换验证片源 " + suffix);
+  }
   const call = async (id, actionId = "inspect") => {
     const r = await dispatch({ action: "call", params: { id, method: "ui.submit", args: { actionId, values: {} }, requestId: crypto.randomUUID() } });
     assert(r.ok, JSON.stringify(r)); return JSON.parse(r.value.message);
@@ -15,12 +29,54 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
     assert(result.ok && result.value.status === "ready", JSON.stringify(result));
   }
   await page.reload();
-  await selectCategorySource(page,names[0]);
-  const tabs = page.getByRole("navigation", {name:"分类片源"});
-  for (const name of names) await tabs.getByRole("button", { name, exact: true }).waitFor();
-  await tabs.getByRole("button", { name: names[0], exact: true }).click();
+  await rail.getByRole("button", { name: "分类", exact: true }).click();
   await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
-  await page.locator(".legacy-category-heading").first().click();
+  const strip = page.getByRole("navigation", { name: "分类片源" });
+  const source = name => strip.getByRole("button", { name, exact: true });
+  assert.equal(await source(names[0]).count(), 1, "Category sources are directly selectable without opening a picker");
+  const previous = page.getByRole("button", { name: "上一页片源", exact: true });
+  const next = page.getByRole("button", { name: "下一页片源", exact: true });
+  const scrollPosition = () => strip.evaluate(nav => nav.scrollLeft);
+  assert.equal((await previous.innerText()).trim(), "", "The previous control is icon-only");
+  assert.equal((await next.innerText()).trim(), "", "The next control is icon-only");
+  assert(await previous.isDisabled());
+  const currentPage = () => sourcePage(strip);
+  await next.click();
+  const secondPage = await currentPage();
+  assert(secondPage.position > 0);
+  assert.notEqual(secondPage.selected, names[0], "Paging selects a source from the new page");
+  assert.equal(secondPage.selected, secondPage.middle, "Paging selects the source closest to the page center");
+  await next.click();
+  const thirdPage = await currentPage();
+  assert(thirdPage.position > secondPage.position, "Centering the selection does not snap back to a previous page");
+  assert.equal(thirdPage.selected, thirdPage.middle);
+  assert.notEqual(thirdPage.selected, secondPage.selected);
+  await previous.click();
+  assert.deepEqual(await currentPage(), secondPage);
+  await previous.click();
+  const firstPage = await currentPage();
+  assert.equal(firstPage.position, 0);
+  assert.equal(firstPage.selected, firstPage.middle);
+
+  const assertCentered = async name => {
+    assert.equal(await source(name).getAttribute("aria-pressed"), "true");
+    const viewport = await strip.boundingBox(), chip = await source(name).boundingBox();
+    assert(Math.abs(chip.x + chip.width / 2 - viewport.x - viewport.width / 2) <= 1,
+      "The selected source is centered in the strip");
+    return scrollPosition();
+  };
+  const middle = names[7], neighbor = names[8];
+  await selectCategorySource(page, middle);
+  const center = await assertCentered(middle);
+  await source(neighbor).click();
+  assert((await assertCentered(neighbor)) > center);
+  await source(middle).click();
+  assert.equal(await assertCentered(middle), center);
+  await selectCategorySource(page, names[names.length - 1]);
+  assert(await next.isDisabled(), "The last source stops at the end of the strip");
+
+  await selectCategorySource(page,names[0]);
+  await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
   const scrollToBottom = async () => { await page.locator(".hpp-media-card:visible, .legacy-search-poster:visible").first().waitFor(); await page.locator(".hpp-more:visible").last().scrollIntoViewIfNeeded(); };
   await scrollToBottom();
   await page.getByRole("alert").filter({ hasText: "虚构下一页失败" }).waitFor();
@@ -31,6 +87,7 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await page.getByRole("alert").filter({ hasText: "重复分页游标" }).waitFor();
   assert.equal(await page.locator(".hpp-media-card:visible").count(), 23, "All pages deduplicate IDs");
   const catalogCalls = (await call(ids[0])).filter(c => c.method === "catalog.list");
+  assert(catalogCalls.every(c => c.args.categoryId === "short"), "Browsing loads only the selected category");
   assert.equal(catalogCalls.filter(c => c.args.cursor === "opaque:second").length, 2);
   assert.equal(catalogCalls.filter(c => c.args.cursor === "opaque:third").length, 1);
   await page.getByLabel("分类排序", { exact: true }).selectOption("slow");
@@ -42,6 +99,14 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   assert.equal(await page.getByRole("button", { name: /分类fast · / }).count(), 0, "Filter starts a separate cursor chain");
   const metadataCalls = (await call(ids[0])).filter(c => c.method === "catalog.getCategories").length;
   await rail.getByRole("button", { name: "搜索", exact: true }).click();
+  const scopeToggle = page.getByRole("button", { name:"搜索来源与筛选", exact:true });
+  const scopePanel = page.locator(".refined-search .refined-scope");
+  await scopePanel.waitFor();
+  const sidebar = await scopePanel.boundingBox(), results = await page.locator(".refined-search-results").boundingBox();
+  assert(results.x >= sidebar.x + sidebar.width, "Desktop results sit beside the source controls");
+  await scopeToggle.click();
+  await scopePanel.waitFor({state:"hidden"});
+  await scopeToggle.click();
   await page.locator(".refined-scope-segments").getByRole("button", { name: "单个来源", exact: true }).click();
   await page.locator(".hpp-scope").getByRole("radio", { name: names[0], exact: true }).check();
   const search = async q => { await page.getByRole("textbox", { name: "搜索所有插件", exact: true }).fill(q); await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click(); };
@@ -62,6 +127,33 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await page.getByRole("alert").filter({ hasText: "虚构单源搜索失败" }).waitFor();
   await page.getByRole("button", { name: `${names[0]} · 18`, exact: true }).click();
   await page.getByRole("button", { name: /搜索partial · 0/ }).waitFor();
+  assert.equal(await next.isVisible(), false, "A short search source strip hides its arrows");
+  await page.locator(".refined-scope-segments").getByRole("button", { name: "综合", exact: true }).click();
+  await search("来源分栏");
+  const searchStrip = page.getByRole("navigation", { name: "搜索结果来源" });
+  await searchStrip.getByRole("button", { name: names.at(-1) + " · 18", exact: true }).waitFor();
+  assert.equal(await searchStrip.getByRole("button", { name: "全部", exact: true }).getAttribute("aria-pressed"), "true");
+  await next.waitFor({ timeout: 3000 });
+  assert.equal((await next.innerText()).trim(), "", "Search also uses an icon-only control");
+  await next.click();
+  const secondSearchPage = await sourcePage(searchStrip);
+  assert(secondSearchPage.position > 0);
+  assert.equal(secondSearchPage.selected, secondSearchPage.middle);
+  assert.notEqual(secondSearchPage.selected, "全部");
+  await page.locator(".legacy-search-poster").getByText(secondSearchPage.selected + " · 搜索来源分栏 · 0", { exact: true }).waitFor();
+  await next.click();
+  const thirdSearchPage = await sourcePage(searchStrip);
+  assert(thirdSearchPage.position > secondSearchPage.position);
+  assert.equal(thirdSearchPage.selected, thirdSearchPage.middle);
+  await previous.click();
+  assert.deepEqual(await sourcePage(searchStrip), secondSearchPage);
+  const searchTab = searchStrip.getByRole("button", { name: names[8] + " · 18", exact: true });
+  await searchTab.click();
+  const searchBounds = await searchStrip.boundingBox(), selectedSearchTab = await searchTab.boundingBox();
+  assert(Math.abs(selectedSearchTab.x + selectedSearchTab.width / 2 - searchBounds.x - searchBounds.width / 2) <= 1);
+  await searchStrip.getByRole("button", { name: "全部", exact: true }).click();
+  assert.equal((await sourcePage(searchStrip)).position, 0);
+  assert.equal((await sourcePage(searchStrip)).selected, "全部");
   await openRecommendations(page,names[0]);
   const alpha = page.getByLabel(`${names[0]}的推荐`, {exact:true});
   await alpha.getByRole("heading", {name:`分页推荐${names[0]}`,exact:true}).waitFor();
@@ -77,16 +169,15 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await page.getByRole("button", { name: /分区 · 21/ }).waitFor();
   await scrollToBottom(); await page.getByRole("alert").filter({ hasText: "重复分页游标" }).waitFor();
   assert.equal(await page.locator(".hpp-media-card:visible").count(), 23);
-  await rail.getByRole("button", { name: "分类", exact: true }).click();
-  await tabs.getByRole("button", { name: names[0], exact: true }).click();
+  await selectCategorySource(page,names[0]);
   await page.getByRole("button", { name: /分页影院甲 · 分类默认 · 0/ }).waitFor();
   assert.equal((await call(ids[0])).filter(c => c.method === "catalog.getCategories").length, metadataCalls, "Fulfilled category metadata is cached for the plugin revision");
   const revised = template.replaceAll("__PLUGIN_ID__", ids[0]).replaceAll("__PLUGIN_NAME__", names[0]).replace("分页短剧", "修订后的分类");
   await page.evaluate(async code => { const { pluginCommand } = await import("/src/plugins/client.ts"); await pluginCommand("import", { code }); }, revised);
-  await page.locator(".legacy-category-heading").filter({hasText:"修订后的分类"}).waitFor();
+  await page.getByRole("navigation", {name:"分类目录"}).getByRole("button", {name:"修订后的分类",exact:true}).waitFor();
   assert((await call(ids[0])).filter(c => c.method === "catalog.getCategories").length > metadataCalls, "Same-version replacement invalidates category metadata");
   await rail.getByRole("button", { name: "首页", exact: true }).click();
   for (const id of ids) assert((await dispatch({ action: "remove", params: { id } })).ok);
   await page.reload();
-  report.passed.push("Category provider tabs, category preview/drilldown, recommendation refresh preserving existing content, viewport pagination with failed-cursor retry, ID deduplication, repeated-cursor termination, filter/query cancellation and independent multi-source search all use production UI");
+  report.passed.push("Category and search source strips with icon paging and centered selection, loading only the selected category, recommendation refresh preserving existing content, viewport pagination with failed-cursor retry, ID deduplication, repeated-cursor termination, filter/query cancellation and independent multi-source search all use production UI");
 }

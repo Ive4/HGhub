@@ -77,6 +77,7 @@ pub fn run() {
             plugins::pick_plugin_files,
             plugins::pick_plugin_directory,
             commands::app_boot,
+            commands::window_remember_set,
             commands::security_set,
             commands::set_orientation,
             commands::debug_log,

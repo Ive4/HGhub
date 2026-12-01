@@ -1,4 +1,4 @@
-import { openRecommendations, installedTab, importTab, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
+import { openSettings, openPluginCenter, openRecommendations, installedTab, importTab, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
 // Windows integration: real Rust/QuickJS + real React + Edge media decoding.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -19,12 +19,14 @@ import { testResolverPreferences } from "./test-plugin-resolver-preferences.mjs"
 import { testWatchExperience } from "./test-watch-experience.mjs";
 import { testFrontend } from "./test-frontend.mjs";
 import { testPreferences } from "./test-preferences.mjs";
+import { testSourceManagement } from "./test-source-management.mjs";
+import { testPluginSync } from "./test-plugin-sync.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = join(root, "test-results", "plugins", new Date().toISOString().replace(/[:.]/g, "-"));
 await mkdir(output, { recursive: true });
 const data = await mkdtemp(join(tmpdir(), "hghub-hpp-"));
-const report = { platform: process.platform, transport: "Windows Rust QuickJS host; Edge browser; stdio replaces Tauri IPC only", passed: [], external: [] };
+const report = { platform: process.platform, transport: "Windows Rust QuickJS host; Chromium browser; stdio replaces Tauri IPC only", passed: [], external: [] };
 let host, browser, page, vite, server;
 try {
   const pending = new Map(); let serial = 0;
@@ -97,14 +99,18 @@ try {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {
     await testFrontend({ page, browser, dispatch, base, ui, root, output, report });
+  } else if (process.argv.includes("--source-management")) {
+    await testSourceManagement({ page, browser, dispatch, base, distributionFiles, output, report });
+  } else if (process.argv.includes("--plugin-sync")) {
+    await testPluginSync({ page, dispatch, root, report });
   } else if (process.argv.includes("--browsing")) {
     await testPluginBrowsing({ page, dispatch, root, output, report, rail: page.getByRole("navigation", {name:"主导航"}) });
   } else if (process.argv.some(arg => ['--social','--extra','--feed','--switch','--resolvers'].includes(arg))) {
     const suites = {'--social':testPluginSocial,'--extra':testPluginExtraContent,'--feed':testPluginFeed,'--switch':testPluginSourceSwitch,'--resolvers':testResolverPreferences};
     for (const [flag, suite] of Object.entries(suites)) if (process.argv.includes(flag)) await suite({page,dispatch,root,base,output,report,rail:page.getByRole('navigation',{name:'主导航'})});
   } else {
-  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "插件中心", exact: true }).click();
-  await importTab(page);
+  await openPluginCenter(page);
+  await importTab(page, "HGhub 插件");
   await page.locator("summary").filter({ hasText: "粘贴代码导入" }).click();
   const code = (await readFile(join(root, "tests/fixtures/plugin-local.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
   await page.getByRole("textbox", { name: "插件代码" }).fill(code); await page.getByRole("button", { name: "导入代码", exact: true }).click();
@@ -123,7 +129,9 @@ try {
   await page.waitForFunction(() => document.querySelector(".legacy-search-poster img")?.naturalWidth > 0);
   await page.screenshot({ path: join(output, "library-dark.png") });
   await page.evaluate(() => document.documentElement.classList.add("theme-light")); await page.screenshot({ path: join(output, "library-light.png") }); await page.evaluate(() => document.documentElement.classList.remove("theme-light"));
-  await page.getByRole("button", { name: /合成影像/ }).click(); await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.2);
+  await page.getByRole("button", { name: /合成影像/ }).click();
+  await page.getByRole("dialog",{name:"作品详情"}).getByRole("button",{name:"立即播放",exact:true}).click();
+  await page.waitForFunction(() => document.querySelector('.mode-full video')?.currentTime > 0.2);
   await chooseEpisode(page, '普通视频'); await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   await page.evaluate(() => { document.querySelector("video").currentTime = 3; }); await page.waitForFunction(() => document.querySelector("video")?.currentTime > 3.2);
   await page.getByLabel("源播放流", { exact: true }).selectOption("1");
@@ -180,12 +188,13 @@ try {
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   report.passed.push("An unsupported first candidate keeps the host-owned stream selector available so another candidate can be played");
   report.passed.push("Source and resolver server controls use separate IDs, resolver candidate streams play, and refresh retains both stages' selections");
+  await page.getByRole("button",{name:"关闭面板"}).click();
   await page.getByRole("button", { name: "返回", exact: true }).click();
   assert((await dispatch({ action:"remove", params:{id:"fixture.selection-resolver"} })).ok);
   await page.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("fail"); await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click(); await page.getByRole("alert").filter({ hasText: "虚构源暂时不可用" }).waitFor();
-  await page.getByRole("button", { name: "插件中心", exact: true }).click(); await page.getByRole("switch", { name: /^启用 / }).click(); await page.getByText("已停用", { exact: true }).waitFor({ state: "attached" }); await page.getByRole("switch", { name: /^启用 / }).click(); await page.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
-  await page.reload(); await page.getByRole("button", { name: "插件中心", exact: true }).click(); await page.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
+  await openPluginCenter(page); await page.getByRole("switch", { name: /^启用 / }).click(); await page.getByText("已停用", { exact: true }).waitFor({ state: "attached" }); await page.getByRole("switch", { name: /^启用 / }).click(); await page.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
+  await page.reload(); await openPluginCenter(page); await page.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
   const preference = await page.evaluate(() => JSON.parse(localStorage.getItem("hpp.playback.servers"))[JSON.stringify(["source", "fixture.local"])]);
   assert.equal(preference, "source-backup");
   report.passed.push("Source streams and playback servers can be selected while preserving the current position, and stage-scoped server choices persist across episodes and reload");
@@ -215,25 +224,29 @@ try {
   await page.getByRole("button", { name: /合成影像/ }).click();
   await chooseEpisode(page, '普通视频');
   await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.5);
-  await page.getByRole("button", { name: "本地收藏", exact: true }).click();
-  await page.getByRole("button", { name: "取消本地收藏", exact: true }).waitFor();
-  await playerPanel(page, "详情"); await page.getByRole("button", { name: "追更", exact: true }).click();
+  await page.getByRole("button",{name:"关闭面板"}).click();
+  await page.locator(".desktop-control-row").getByRole("button", { name: "本地收藏", exact: true }).click();
+  await page.locator(".desktop-control-row").getByRole("button", { name: "取消本地收藏", exact: true }).waitFor();
+  await playerPanel(page, "详情"); await page.getByRole("button", { name: "追更这部作品", exact: true }).click();
   await chooseEpisode(page, '普通视频');
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   await page.evaluate(() => { const video = document.querySelector("video"); video.currentTime = 2; video.pause(); });
   await page.waitForFunction(() => document.querySelector("video")?.paused);
-  await rail.getByRole("button", { name: "我的", exact: true }).click();
-  await page.getByRole("heading", { name: "重命名虚构影院", exact: true }).waitFor();
-  await page.getByRole("button", { name: "历史", exact: true }).click();
-  await page.getByRole("button", { name: "继续观看", exact: true }).click();
+  await page.getByRole("button",{name:"关闭面板"}).click();
+  await page.getByRole("button",{name:"返回",exact:true}).click();
+  await rail.getByRole("button", { name: "我的片库", exact: true }).click();
+  await page.locator(".hpp-local-library").getByRole("heading", { name: "重命名虚构影院", exact: true }).waitFor();
+  await page.getByRole("navigation",{name:"片库分栏"}).getByRole("button", { name: /^历史/ }).click();
+  await page.locator(".hpp-local-entry").filter({has:page.getByRole("heading",{name:"重命名虚构影院"})}).getByRole("button", { name: "继续观看", exact: true }).click();
   await chooseEpisode(page, '普通视频');
   await page.waitForFunction(() => document.querySelector("video")?.currentTime >= 2);
   const libraryData = JSON.parse(await readFile(join(data, "library.json"), "utf8"));
   assert(Object.values(libraryData.progress).some(p => p.pluginId === "fixture.local" && p.playlistId === "main" && p.episodeId === "progressive" && p.positionSec >= 2));
   assert(Object.values(libraryData.entries).some(e => e.favorite && e.tracking));
+  await page.getByRole("button",{name:"关闭面板"}).click();
+  await page.getByRole("button",{name:"返回",exact:true}).click();
   await rail.getByRole("button", { name: "分类", exact: true }).click();
   await page.getByRole("button", { name: /分类中的虚构短剧/ }).waitFor();
-  await page.locator('.legacy-category-heading').first().click();
   await page.getByLabel("2026", { exact: true }).check();
   await page.getByRole("button", { name: /筛选后的虚构短剧/ }).waitFor();
   await page.getByLabel("分类排序", { exact: true }).selectOption("latest");
@@ -272,10 +285,10 @@ try {
   await page.locator(".legacy-search-poster").filter({hasText:"合成影像"}).waitFor();
   await dispatch({action:"remove",params:{id:"fixture.echo"}});
   report.passed.push("Two-source aggregate search merges matching titles, requires explicit provider choice and keeps successful results when another provider fails");
-  await rail.getByRole("button", { name: "插件中心", exact: true }).click();
+  await openPluginCenter(page);
   // Exercise production host-rendered forms, including every protocol field type.
   const formCode = (await readFile(join(root, "src-tauri/crates/hpp/tests/fixtures/forms.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
-  await importTab(page);
+  await importTab(page, "HGhub 插件");
   await page.locator("summary").filter({ hasText: "粘贴代码导入" }).click();
   await page.getByRole("textbox", { name: "插件代码" }).fill(formCode);
   await page.getByRole("button", { name: "导入代码", exact: true }).click();
@@ -324,7 +337,7 @@ try {
   report.passed.push("Auth/UI discovery, AUTH_REQUIRED, AUTH_INVALID with preserved inputs, eight field types, merged multi-step values, hidden challenge rotation, proxied captcha/avatar and external registration command");
   // Both account session and actions survive a page reload; raw credentials do not.
   await page.reload();
-  await page.getByRole("button", { name: "插件中心", exact: true }).click();
+  await openPluginCenter(page);
   await formCard.getByRole("button", { name: /设置与日志/ }).click();
   await formPlugin.getByText("虚构观众", { exact: true }).waitFor();
   const formStorage = await readFile(join(data, "fixture.forms", "storage.json"), "utf8");
@@ -358,8 +371,8 @@ try {
       resolver:{resolve(){throw new hg.PluginError("AUTH_EXPIRED","解析器账号已失效",{details:{pluginId:"fixture.forms"}});}},
       auth:{getMethods(){return {methods:[{id:"direct",label:"解析器虚构登录"}]};},submit(){return {status:"ok",user:{id:"resolver-user",name:"虚构解析器用户"}};},getProfile(){return null;},logout(){}}
     });`;
-  await page.getByRole("button", { name: "插件中心", exact: true }).click();
-  await importTab(page);
+  await openPluginCenter(page);
+  await importTab(page, "HGhub 插件");
   await page.locator("summary").filter({ hasText: "粘贴代码导入" }).click();
   await page.getByRole("textbox", { name: "插件代码" }).fill(resolverCode);
   await page.getByRole("button", { name: "导入代码", exact: true }).click();
@@ -384,7 +397,7 @@ try {
   assert((await dispatch({action:"import",params:{code:formCode}})).ok);
   assert((await dispatch({action:"call",params:{id:"fixture.forms",method:"auth.submit",args:{methodId:"direct",values:{}},requestId:"cloud-login"}})).ok);
   await page.reload();
-  await rail.getByRole("button", { name: "我的", exact: true }).click();
+  await rail.getByRole("button", { name: "我的片库", exact: true }).click();
   await page.getByRole("button", { name: "来自片源", exact: true }).click();
   const account=page.locator("section.hpp-account").filter({has:page.getByRole("heading",{name:"虚构账号与表单",exact:true})});
   await account.getByText("虚构观众",{exact:true}).waitFor();
@@ -392,11 +405,11 @@ try {
   await account.getByRole("button",{name:/云端虚构收藏/}).waitFor();
   await account.getByRole("button",{name:"本页导入到本地片库",exact:true}).click();
   await account.getByRole("status").filter({hasText:"本页条目已导入本地收藏"}).waitFor();
-  await page.getByRole("button", { name: "收藏", exact: true }).click();
+  await page.getByRole("navigation",{name:"片库分栏"}).getByRole("button", { name: /^收藏/ }).click();
   await page.locator(".hpp-local-library").getByRole("heading",{name:"云端虚构收藏",exact:true}).waitFor();
   assert((await dispatch({action:"library.put",params:{pluginId:"fixture.forms",item:{id:"cloud-one",title:"云端虚构收藏"},tracking:true}})).ok);
   await page.reload();
-  await rail.getByRole("button", { name: "我的", exact: true }).click();
+  await rail.getByRole("button", { name: "我的片库", exact: true }).click();
   await page.getByRole("button",{name:"只看追更",exact:true}).click();
   await page.getByRole("button",{name:"检查追更",exact:true}).click();
   await page.getByText(/更新至第七集/).waitFor();
@@ -407,8 +420,8 @@ try {
   await page.screenshot({path:join(output,"plugin-library.png")});
   await dispatch({action:"remove",params:{id:"fixture.forms"}});
   await page.reload();
-  await rail.getByRole("button",{name:"我的",exact:true}).click();
-  const unavailable=page.locator(".hpp-local-entry").filter({has:page.getByRole("heading",{name:"云端虚构收藏",exact:true})});
+  await rail.getByRole("button",{name:"我的片库",exact:true}).click();
+  const unavailable=page.locator(".hpp-local-library .hpp-local-entry").filter({has:page.getByRole("heading",{name:"云端虚构收藏",exact:true})});
   await unavailable.getByText(/来源不可用/).waitFor();assert(await unavailable.getByRole("button",{name:"查看作品",exact:true}).isDisabled());
   report.passed.push("My page provider account, cloud-list import into local favorites, batched tracking updates, unsolicited update IDs ignored and removed-provider favorites retained as unavailable");
   await testPluginSocial({ page, dispatch, root, base, output, report, rail });
@@ -422,20 +435,21 @@ try {
   const importDir = join(data, ".imports"); await mkdir(importDir);
   await writeFile(join(importDir, "source.js"), distributionCode("1.0.0"));
   await writeFile(join(importDir, "manifest.json"), JSON.stringify({ name: "本地插件集", plugins: [{ id:"fixture.distributed", name:"分发虚构影院", description:"虚构源列表简介", version:"1.0.0", url:"source.js" }] }));
-  await rail.getByRole("button", { name: "插件中心", exact: true }).click();
+  await openPluginCenter(page);
   await page.evaluate(paths => { window.__HPP_TEST_FILE_PATHS__ = paths; }, [join(importDir, "manifest.json")]);
-  await importTab(page);
+  await importTab(page, "HGhub 插件");
   await page.getByRole("button", { name: "选择插件文件", exact: true }).click();
   await page.getByRole("heading", { name: "本地插件集", exact: true }).waitFor();
   await page.getByLabel("插件导入预览").getByText("虚构源列表简介", { exact: true }).waitFor();
   await page.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).check();
-  await page.getByRole("button", { name: "导入所选插件（1）", exact: true }).click();
+  await page.getByRole("button", { name: "导入所选条目（1）", exact: true }).click();
   const distributed = page.locator("article.hpp-plugin").filter({ has: page.getByRole("heading", { name: /^分发虚构影院/ }) });
   await installedTab(page);
+  await page.getByRole("searchbox", { name: "查找来源或订阅", exact: true }).fill("分发虚构影院");
   await distributed.getByText("已停用", { exact: true }).waitFor({ state: "attached" });
   await distributed.getByRole("button", { name: /设置与日志/ }).click();
   await page.locator(".plugin-overview").getByText("本地插件集", { exact: true }).waitFor();
-  await importTab(page);
+  await importTab(page, "HGhub 插件");
   await page.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).uncheck();
   const remoteList = version => JSON.stringify({ name:"远程插件集", plugins:[
     {id:"fixture.distributed",name:"分发虚构影院",version,url:"source"},
@@ -443,15 +457,15 @@ try {
     {id:"fixture.unselected",name:"不下载条目",version,url:"missing"}
   ] });
   distributionFiles.set("/distribution/set/list", remoteList("1.0.0")); distributionFiles.set("/distribution/set/source", distributionCode("1.0.0"));
-  await page.getByRole("textbox", { name: "插件或列表地址", exact: true }).fill(`${base}/distribution/start`);
-  await page.getByRole("button", { name: "读取列表或插件", exact: true }).click();
+  await page.getByRole("textbox", { name: "导入地址", exact: true }).fill(`${base}/distribution/start`);
+  await page.getByRole("button", { name: "读取", exact: true }).click();
   await page.getByRole("heading", { name: "远程插件集", exact: true }).waitFor();
   await page.getByRole("button", { name: "保存订阅 · 远程插件集", exact: true }).click();
   await page.getByRole("button", { name: "刷新订阅 · 远程插件集", exact: true }).waitFor();
-  await page.getByRole("button", { name: "导入所选插件（3）", exact: true }).waitFor();
+  await page.getByRole("button", { name: "导入所选条目（3）", exact: true }).waitFor();
   assert.equal(distributionRequests.some(r => r.path.endsWith("/source")), false);
   await page.getByRole("checkbox", { name: "选择 不下载条目", exact: true }).uncheck();
-  await page.getByRole("button", { name: "导入所选插件（2）", exact: true }).click();
+  await page.getByRole("button", { name: "导入所选条目（2）", exact: true }).click();
   await page.getByLabel("插件导入结果").getByText(/文件的 id 或 version 与列表不一致/).waitFor();
   await installedTab(page);
   await distributed.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
@@ -479,16 +493,38 @@ try {
   await distributed.getByText("v1.2.0 · 内容源", { exact: true }).waitFor();
   await installedTab(page);
   await distributed.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
-  await rail.getByRole("button", { name: "设置", exact: true }).click();
+  await openSettings(page);
   for (const name of ["启动时自动检查插件更新", "自动安装插件更新"]) {
     const toggle = page.getByRole("button", { name, exact: true });
     if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
     await page.waitForFunction(label => [...document.querySelectorAll('button[aria-pressed]')].some(e => e.getAttribute('aria-label') === label && e.getAttribute('aria-pressed') === 'true' && !e.disabled), name);
   }
-  await rail.getByRole("button", { name: "插件中心", exact: true }).click();
+  await openPluginCenter(page);
   await importTab(page);
-  await page.getByRole("button", { name: "取消订阅 · 远程插件集", exact: true }).click();
-  await page.getByRole("button", { name: "保存订阅 · 远程插件集", exact: true }).waitFor({ state: "detached" });
+  const removeSubscription = page.getByRole("button", { name: "取消订阅 · 远程插件集", exact: true });
+  await removeSubscription.click();
+  await removeSubscription.waitFor({ state: "detached" });
+  distributionFiles.set("/distribution/set/tvbox-config", JSON.stringify({ name: "TVBox 夹具", sites: [{ key: "vod", name: "测试点播源", type: 1, api: "./vod" }] }));
+  const importAddress = page.getByRole("textbox", { name: "导入地址", exact: true });
+  await importAddress.fill(`${base}/distribution/set/tvbox-config`);
+  const readImport = page.getByRole("button", { name: "读取", exact: true });
+  assert(await readImport.isDisabled());
+  await page.getByRole("radio", { name: "HGhub 插件", exact: true }).check();
+  await readImport.click();
+  const importPreview = page.getByLabel("插件导入预览");
+  await importPreview.getByText(/需要 plugins 数组/).waitFor();
+  await page.getByRole("radio", { name: "TVBox 源", exact: true }).check();
+  await importPreview.waitFor({ state: "detached" });
+  assert.equal(await importAddress.inputValue(), `${base}/distribution/set/tvbox-config`);
+  await page.getByRole("button", { name: "读取配置", exact: true }).click();
+  await importPreview.getByRole("checkbox", { name: "选择 测试点播源", exact: true }).waitFor();
+  await page.getByRole("button", { name: "保存订阅 · TVBox 夹具", exact: true }).click();
+  const refreshSubscription = page.getByRole("button", { name: "刷新订阅 · TVBox 夹具", exact: true });
+  await refreshSubscription.waitFor();
+  await page.getByRole("radio", { name: "HGhub 插件", exact: true }).check();
+  await refreshSubscription.click();
+  await importPreview.getByRole("checkbox", { name: "选择 测试点播源", exact: true }).waitFor();
+  report.passed.push("Import requires an explicit kind, mode changes clear stale previews, and subscriptions refresh using the saved kind");
   await page.screenshot({ path: join(output, "plugin-distribution.png") });
   assert(distributionRequests.every(r => !r.headers.cookie && !r.headers.authorization && !r.headers["x-fixture-token"]));
   report.passed.push("Native-file selection transport, local relative manifest, install-only, redirected extensionless remote manifest, selected-only downloads, identity mismatch isolation, update preview without replacement, failed-update restoration and selected higher-version installation");

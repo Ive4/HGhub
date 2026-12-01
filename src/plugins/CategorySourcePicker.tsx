@@ -1,0 +1,138 @@
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { IClose, IGrid, ISearch } from "../icons";
+import { registerBackHandler } from "../back";
+import type { InstalledPlugin } from "./client";
+import { groupPlugins } from "./sourceGroups";
+import SourceStrip from "./SourceStrip";
+
+function sourceItem(plugin: InstalledPlugin) {
+  return {
+    id: plugin.meta.id,
+    label: plugin.meta.name,
+    glyph: Array.from(plugin.meta.name)[0],
+    detail: plugin.sourceCheck?.state === "unavailable" ? "失效" : undefined,
+  };
+}
+
+export default function CategorySourcePicker({ plugins, selectedId, unavailableCount, showUnavailable, onVisibility, onSelect }: {
+  plugins: InstalledPlugin[];
+  selectedId: string;
+  unavailableCount: number;
+  showUnavailable: boolean;
+  onVisibility: (value: boolean) => void;
+  onSelect: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [groupKey, setGroupKey] = useState<string | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const overview = useRef<HTMLDialogElement>(null);
+  const overviewList = useRef<HTMLDivElement>(null);
+  const filtersId = useId();
+  const overviewId = useId();
+  const overviewOpen = groupKey !== null;
+  const term = query.trim().toLocaleLowerCase();
+  const items = useMemo(() => plugins
+    .filter(plugin => !term || plugin.meta.name.toLocaleLowerCase().includes(term))
+    .map(sourceItem), [plugins, term]);
+  const groups = useMemo(() => {
+    if (!overviewOpen) return [];
+    const listed = groupPlugins(plugins).filter(group => group.address);
+    const standalone = plugins.filter(plugin => !plugin.origin?.manifest);
+    return [
+      { key: "", name: "全部", plugins },
+      ...listed,
+      ...(standalone.length ? [{ key: "standalone", name: "单独导入", plugins: standalone }] : []),
+    ];
+  }, [plugins, overviewOpen]);
+  const activeGroup = groups.find(group => group.key === groupKey) ?? groups[0];
+
+  useLayoutEffect(() => {
+    if (!overviewOpen) return;
+    const dialog = overview.current!;
+    dialog.showModal();
+    const unregister = registerBackHandler(() => { setGroupKey(null); return true; });
+    return () => { unregister(); dialog.close(); };
+  }, [overviewOpen]);
+
+  function close() {
+    setOpen(false);
+    setQuery("");
+    trigger.current?.focus({ preventScroll: true });
+  }
+
+  function select(id: string, selection: "direct" | "page") {
+    onSelect(id);
+    if (open && selection === "direct") close();
+  }
+
+  return <div className="category-source-picker" onKeyDown={event => {
+    if (open && !overviewOpen && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  }}>
+    <button type="button" aria-label="展开全部片源" title="展开全部片源" disabled={!plugins.length}
+      aria-haspopup="dialog" aria-expanded={overviewOpen} aria-controls={overviewId}
+      className="source-strip-control category-source-expand" onClick={() => setGroupKey("")}>
+      <IGrid size={18}/>
+    </button>
+    <button type="button" ref={trigger} aria-label="找片源" title="找片源" aria-expanded={open} aria-controls={filtersId}
+      className="source-strip-control category-source-find" onClick={() => open ? close() : setOpen(true)}>
+      <ISearch size={18}/>
+    </button>
+    <div id={filtersId} hidden={!open} className="category-source-filters">
+      {open && <>
+        <input type="search" aria-label="搜索片源名称" placeholder="搜索片源名称" value={query} autoFocus
+          onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && items.length === 1) {
+              event.preventDefault();
+              select(items[0].id, "direct");
+            }
+          }}/>
+        {unavailableCount > 0 && <label className="category-show-unavailable">
+          <input type="checkbox" checked={showUnavailable} onChange={event => onVisibility(event.target.checked)}/>
+          显示失效源（{unavailableCount}）
+        </label>}
+      </>}
+    </div>
+    <SourceStrip items={items} selectedId={selectedId} label="分类片源" filter={term} onSelect={select}/>
+    {overviewOpen && <dialog ref={overview} id={overviewId} className="category-source-overview"
+      aria-labelledby={overviewId + "-title"}
+      onCancel={event => { event.preventDefault(); setGroupKey(null); }}
+      onClick={event => { if (event.target === event.currentTarget) setGroupKey(null); }}>
+      <div className="category-overview-frame">
+        <header className="category-overview-header">
+          <h2 id={overviewId + "-title"}>全部片源</h2>
+          <span aria-live="polite">{activeGroup.plugins.length} 个</span>
+          <button type="button" aria-label="关闭全部片源" className="source-strip-control"
+            onClick={() => setGroupKey(null)}><IClose size={18}/></button>
+        </header>
+        <div className="category-overview-body">
+          <nav className="category-overview-groups" aria-label="片源分组">
+            {groups.map(group => <button type="button" className="category-overview-group" key={group.key}
+              aria-pressed={group.key === activeGroup.key} title={group.name} onClick={() => {
+                setGroupKey(group.key);
+                overviewList.current!.scrollTop = 0;
+              }}>{group.name}</button>)}
+          </nav>
+          <div className="category-overview-list" ref={overviewList}>
+            {activeGroup.plugins.length ? <div className="category-overview-grid">
+              {activeGroup.plugins.map(plugin => {
+                const { id, label, glyph, detail } = sourceItem(plugin);
+                return <button type="button" className="category-overview-choice" key={id} title={label}
+                  aria-pressed={id === selectedId} onClick={() => { setGroupKey(null); select(id, "direct"); }}>
+                  {glyph && <span className="source-strip-glyph" aria-hidden="true">{glyph}</span>}
+                  <span className="source-strip-name">{label}</span>
+                  {detail && <span className="source-strip-detail">{detail}</span>}
+                </button>;
+              })}
+            </div> : <p className="hpp-muted">暂无可选片源</p>}
+          </div>
+        </div>
+      </div>
+    </dialog>}
+  </div>;
+}

@@ -12,8 +12,8 @@ export async function testPluginSocial({ page, dispatch, root, base, output, rep
     assert(response.ok); return JSON.parse(response.value.message);
   };
   const openDetail = async () => {
-    await rail.getByRole("button", { name: "我的", exact: true }).click();
-    await page.getByRole("button", {name:"收藏",exact:true}).click();
+    await rail.getByRole("button", { name: "我的片库", exact: true }).click();
+    await page.getByRole("navigation",{name:"片库分栏"}).getByRole("button", {name:/^收藏/}).click();
     await page.locator(".hpp-local-entry").filter({ has: page.getByRole("heading", { name: "虚构互动作品", exact: true }) }).getByRole("button", { name: "查看作品", exact: true }).click();
     await playerPanel(page, '详情');
     await page.getByRole("heading", { name: "虚构互动作品", exact: true }).first().waitFor();
@@ -51,7 +51,10 @@ export async function testPluginSocial({ page, dispatch, root, base, output, rep
   await page.getByRole("button", { name: "登录互动账号", exact: true }).click();
   await page.getByText("互动观众", { exact: true }).waitFor();
   await page.getByRole("button", { name: "返回", exact: true }).click();
-  await playerPanel(page, '详情'); await page.locator('.legacy-panel-body').getByRole('button', { name: '云端点赞', exact: true }).click();
+  await playerPanel(page, '详情');
+  const detail=page.getByRole('dialog',{name:'作品详情'});
+  await detail.getByText('更多作品信息',{exact:true}).click();
+  await detail.getByRole('button', { name: '云端点赞', exact: true }).click();
   await page.getByRole("button", { name: "取消云端点赞", exact: true }).waitFor();
   await page.getByRole("button", { name: "云端收藏", exact: true }).click();
   await page.getByRole("button", { name: "取消云端收藏", exact: true }).waitFor();
@@ -118,6 +121,7 @@ export async function testPluginSocial({ page, dispatch, root, base, output, rep
   assert(libraryEvents.some(e => e.method === "library.listMedia" && e.args.folderId === "folder:opaque"));
   assert(libraryEvents.some(e => e.method === "interact.follow" && e.args.authorId === "creator:opaque" && e.args.on === false));
   await openDetail();
+  await chooseEpisode(page, '互动第一集');
   await playerPanel(page, '评论');
   await page.getByLabel("评论内容", { exact: true }).fill("取消中的评论");
   await page.getByRole("button", { name: "发送评论", exact: true }).click();

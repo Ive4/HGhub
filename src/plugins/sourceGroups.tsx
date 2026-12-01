@@ -1,0 +1,80 @@
+import type { InstalledPlugin, SourceCheck } from "./client";
+
+export type SourceType = "TVBox" | "HGhub" | "Kazumi";
+
+const manifestNames: Record<SourceType, string> = {
+  HGhub: "HGhub 列表",
+  TVBox: "TVBox 配置",
+  Kazumi: "Kazumi 规则列表",
+};
+
+export function sourceType(plugin: InstalledPlugin): SourceType {
+  switch (plugin.origin?.kind) {
+    case "tvbox":
+    case "tvbox-js":
+      return "TVBox";
+    case "kazumi":
+      return "Kazumi";
+    default:
+      return "HGhub";
+  }
+}
+
+export function SourceTypeLabel({ type }: { type: SourceType }) {
+  return <span className="source-type-label" data-type={type}>{type}</span>;
+}
+
+export const sourceCheckLabels: Record<SourceCheck["state"], string> = {
+  available: "可浏览",
+  review: "待复测",
+  unavailable: "失效",
+};
+
+export function SourceCheckLabel({ check }: { check: SourceCheck }) {
+  return <span className="source-check-label" data-state={check.state} title={check.reason}>
+    {sourceCheckLabels[check.state]}
+  </span>;
+}
+
+export interface SourceGroup {
+  key: string;
+  type: SourceType;
+  name: string;
+  address?: string;
+  plugins: [InstalledPlugin, ...InstalledPlugin[]];
+}
+
+function listKey(address: string) {
+  if (!/^https?:\/\//i.test(address)) return address;
+  try {
+    const url = new URL(address);
+    url.hash = "";
+    return url.href;
+  } catch {
+    return address;
+  }
+}
+
+export function groupPlugins(plugins: InstalledPlugin[]) {
+  const groups = new Map<string, SourceGroup>();
+  for (const plugin of plugins) {
+    const address = plugin.origin?.manifest;
+    const type = sourceType(plugin);
+    const key = address ? JSON.stringify([type, listKey(address)]) : plugin.meta.id;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.plugins.push(plugin);
+    } else {
+      const name = plugin.origin?.manifestName || manifestNames[type];
+      groups.set(key, { key, type, name, address, plugins: [plugin] });
+    }
+  }
+  return [...groups.values()];
+}
+
+export function filterGroup(group: SourceGroup, query: string, include: (p: InstalledPlugin) => boolean) {
+  const matchesList = !!group.address && [group.name, group.address, group.type]
+    .some(text => text.toLocaleLowerCase().includes(query));
+  return group.plugins.filter(plugin => include(plugin) && (!query || matchesList
+    || [plugin.meta.name, plugin.origin?.location || "", group.type].some(text => text.toLocaleLowerCase().includes(query))));
+}

@@ -19,18 +19,20 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
       if (!r.url().endsWith("/__hpp_test_ipc")) return false;
       const p = r.request().postDataJSON(); return p.action === "library.progress.set" && p.params.positionSec >= seconds;
     });
-    await page.evaluate(seconds => { const v = document.querySelector("video"); v.currentTime = seconds; v.dispatchEvent(new Event("timeupdate")); v.pause(); }, seconds);
+    await page.waitForFunction(seconds => document.querySelector("video")?.currentTime >= seconds, seconds);
+    await page.locator("video").click();
     await saved;
   };
   await page.reload(); await openRecommendations(page,"原始虚构源");
   await page.getByLabel("原始虚构源的推荐").getByRole("button", { name: /跨源合成作品/ }).click();
   await chooseEpisode(page, 'a:actual');
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
-  await page.getByRole("button", { name: "本地收藏", exact: true }).click();
-  await page.getByRole("button", { name: "取消本地收藏", exact: true }).waitFor();
-  await playerPanel(page, '详情');
-  await page.getByRole("button", { name: "追更", exact: true }).click();
   await pauseAt(2);
+  await playerPanel(page, '详情');
+  const details = page.getByRole("dialog", { name: "作品详情", exact: true });
+  await details.getByRole("button", { name: "本地收藏", exact: true }).click();
+  await details.getByRole("button", { name: "取消本地收藏", exact: true }).waitFor();
+  await details.getByRole("button", { name: "追更这部作品", exact: true }).click();
   await playerPanel(page, '播放设置'); await page.getByRole('button', { name: '换源', exact: true }).click();
   let dialog = page.getByRole("dialog", { name: "换源 · 跨源合成作品", exact: true });
   await dialog.getByRole("alert").filter({ hasText: "虚构换源搜索失败" }).waitFor();
@@ -83,8 +85,10 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
   await page.waitForFunction(old => { const v = document.querySelector("video"); return v?.currentSrc && v.currentSrc !== old && v.currentTime >= 2.5; }, oldSource);
   assert.equal((await inspect(ids[1])).playback.episodeId, "b:ambiguous:two");
   // Return to original via the local library and select a paged candidate.
-  await rail.getByRole("button", { name: "我的", exact: true }).click();
-  const originalCard = page.locator(".hpp-local-entry").filter({ hasText: "原始虚构源" });
+  await page.getByRole("button", {name:"返回",exact:true}).click();
+  await rail.getByRole("button", { name: "我的片库", exact: true }).click();
+  await page.getByRole("navigation",{name:"片库分栏"}).getByRole("button",{name:/^收藏/}).click();
+  const originalCard = page.locator(".hpp-local-library .hpp-local-entry").filter({ hasText: "原始虚构源" });
   await originalCard.locator("summary").click();
   await originalCard.getByRole("button", { name: "关联来源", exact: true }).click();
   await originalCard.getByRole("button", { name: /候选虚构源/ }).first().waitFor();
@@ -115,6 +119,7 @@ export async function testPluginSourceSwitch({ page, dispatch, root, base, outpu
     };
   });
   assert.deepEqual(rules, { noSeason: "new", indexOnly: true, conflictingSeason: true, incomplete: true });
+  await page.getByRole("button", {name:"返回",exact:true}).click();
   await rail.getByRole("button", { name: "首页", exact: true }).click();
   for (const id of ids) await operation("remove", { id });
   assert((await associations()).length >= 2, "Uninstall retains local source associations");

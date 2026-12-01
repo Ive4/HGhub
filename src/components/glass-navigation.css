@@ -1,0 +1,148 @@
+.win-root {
+  --hg-mobile-dock-space: calc(49px + var(--sab, 0px));
+}
+
+.win-root .hg-titlebar {
+  position: relative;
+  z-index: 32;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: calc(clamp(42px, 3.9vw, 62px) + clamp(8px, .84vw, 14px) + 14px);
+  padding: 0;
+  background: radial-gradient(ellipse at 50% 0%, var(--p-s3), transparent 64%), var(--p-bg);
+}
+
+.win-root .hg-titlebar-overlay {
+  position: absolute;
+  inset: 0 0 auto;
+  background: transparent;
+}
+
+.hg-titlebar > .win-caption-buttons {
+  position: absolute;
+  right: 4px;
+  top: 7px;
+}
+
+.hg-titlebar-overlay > .win-caption-buttons {
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(18,18,18,.7);
+}
+.hg-titlebar-overlay > .win-caption-buttons button { color: white; }
+
+.hg-main-nav {
+  --nav-ink: #f5f5f5;
+  --nav-solid: #282828;
+  --nav-tint: rgba(22, 22, 22, .48);
+  --nav-line: rgba(255, 255, 255, .29);
+  --nav-rim: rgba(255, 255, 255, .38);
+  --nav-highlight: rgba(255, 255, 255, .17);
+  --nav-shade: rgba(0, 0, 0, .31);
+  --nav-hover: rgba(255, 255, 255, .12);
+  --nav-current-ink: #111;
+  --nav-current-from: #fff;
+  --nav-current-to: #d9d9d9;
+  --nav-current-rim: rgba(255, 255, 255, .85);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--nav-line);
+  border-radius: 999px;
+  background: linear-gradient(150deg, var(--nav-highlight), transparent 58%), var(--nav-solid);
+  color: var(--nav-ink);
+  box-shadow: inset 0 1px 0 var(--nav-rim), inset 0 -1px 2px var(--nav-shade),
+    0 5px 14px var(--nav-shade);
+}
+
+.theme-light .hg-main-nav {
+  --nav-ink: #202020;
+  --nav-solid: #f4f4f4;
+  --nav-tint: rgba(245, 245, 245, .72);
+  --nav-line: rgba(38, 38, 38, .18);
+  --nav-rim: rgba(255, 255, 255, .9);
+  --nav-highlight: rgba(255, 255, 255, .65);
+  --nav-shade: rgba(24, 24, 24, .16);
+  --nav-hover: rgba(20, 20, 20, .09);
+  --nav-current-ink: #fff;
+  --nav-current-from: #535353;
+  --nav-current-to: #262626;
+  --nav-current-rim: rgba(255, 255, 255, .28);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .hg-main-nav {
+    background: linear-gradient(150deg, var(--nav-highlight), transparent 58%), var(--nav-tint);
+    -webkit-backdrop-filter: blur(20px) saturate(.82);
+    backdrop-filter: blur(20px) saturate(.82);
+  }
+}
+.hg-main-nav button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  width: 46px;
+  height: 40px;
+  border-radius: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.hg-main-nav button[aria-current] {
+  color: var(--nav-current-ink);
+  background: linear-gradient(150deg, var(--nav-current-from), var(--nav-current-to));
+  box-shadow: inset 0 1px 0 var(--nav-current-rim), 0 2px 6px var(--nav-shade);
+}
+@media (hover: hover) {
+  .hg-main-nav button:not([aria-current]):hover { background: var(--nav-hover); }
+}
+.hg-main-nav button:focus-visible {
+  outline: 2px solid var(--nav-ink);
+  outline-offset: 2px;
+}
+.hg-desktop-nav {
+  gap: clamp(3px, .55vw, 9px);
+  padding: clamp(4px, .42vw, 7px);
+}
+.hg-desktop-nav button {
+  width: clamp(48px, 5vw, 80px);
+  height: clamp(42px, 3.9vw, 62px);
+}
+.hg-desktop-nav svg {
+  width: clamp(22px, 1.9vw, 30px);
+  height: clamp(22px, 1.9vw, 30px);
+}
+@media (min-width: 900px) {
+  .hg-titlebar:not(.hg-titlebar-overlay) .hg-desktop-nav { transform: translateY(11px); }
+}
+
+.hg-main-nav.hg-tabbar {
+  width: max-content;
+  max-width: calc(100% - 16px);
+  position: absolute;
+  left: 50%;
+  bottom: var(--sab, 0px);
+  z-index: 30;
+  transform: translateX(-50%);
+  gap: 6px;
+  padding: 5px;
+}
+.hg-tabbar button { width: 56px; min-width: 44px; height: 44px; padding: 0; }
+.hg-tabbar svg { width: 22px; height: 22px; }
+
+.win-root .win-main { margin: 0; border-radius: 0; }
+
+@media (max-width: 640px) {
+  .win-root .hg-titlebar { height: 78px; align-items: flex-end; padding-bottom: 3px; }
+  .hg-titlebar > .win-caption-buttons { top: 0; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .hg-main-nav {
+    background: linear-gradient(150deg, var(--nav-highlight), transparent 58%), var(--nav-solid);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}

@@ -1,0 +1,251 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { openSettings, openPluginCenter, selectCategorySource } from "./frontend-navigation.mjs";
+
+export async function testSourceManagement({ page, browser, dispatch, base, distributionFiles, output, report }) {
+  // Leave the Rust host and the TVBox adapter on their normal distribution and call paths.
+  const tvbox = { name: "虚构 TVBox 订阅", sites: [{ key: "box", name: "虚构盒子片库", type: 1, api: "./box-api" }] };
+  distributionFiles.set("/distribution/box.json", JSON.stringify(tvbox));
+  distributionFiles.set("/distribution/box-api", JSON.stringify({
+    class: [{ type_id: "1", type_name: "电影" }],
+    list: [{ vod_id: "film", vod_name: "山间来信", vod_year: "2026" }],
+    page: 1, pagecount: 1,
+  }));
+  const makePlugin = (suffix, name, listing) => 'export const meta={id:"fixture.health-' + suffix + '",name:' + JSON.stringify(name)
+    + ',version:"1.0.0",protocol:1,allowInsecureHttp:true};export default hg=>({catalog:{getCategories(){return [{id:"1",label:"电影"},{id:"2",label:"剧集"}]},async list(){'
+    + listing + '}},search:{search(){return {items:[{id:"letter",title:"山间来信",year:2026,type:"movie"}]}}},'
+    + 'media:{getDetail({id}){return {id,title:"山间来信",playlists:[]}},resolvePlayback(){return {streams:[{url:"https://media.example/a.mp4",format:"progressive"}]}}}});';
+  const good = 'return {items:[{id:"letter",title:"山间来信",year:2026,type:"movie"}]};';
+  const gone = 'throw new hg.PluginError("UPSTREAM_CHANGED","虚构站点已变化");';
+  const group = { name: "虚构 HGhub 合集", plugins: [
+    { id: "fixture.health-good", name: "虚构好片库", version: "1.0.0", url: "./good.js" },
+    { id: "fixture.health-gone", name: "虚构旧片库", version: "1.0.0", url: "./gone.js" },
+  ] };
+  distributionFiles.set("/distribution/group.json", JSON.stringify(group));
+  distributionFiles.set("/distribution/good.js", makePlugin("good", "虚构好片库", good));
+  distributionFiles.set("/distribution/gone.js", makePlugin("gone", "虚构旧片库", gone));
+  async function host(action, params) {
+    const result = await dispatch({ action, params: { ...params, requestId: crypto.randomUUID() } });
+    assert(result.ok, JSON.stringify(result));
+    return result.value;
+  }
+  for (const [kind, path] of [["hpp", "group.json"], ["tvbox", "box.json"]]) {
+    const preview = await host("distribution.preview", { kind, locations: [base + "/distribution/" + path] });
+    const selected = preview.items.filter(item => !item.error).map(item => item.key);
+    assert.equal(selected.length, kind === "hpp" ? 2 : 1);
+    const applied = await host("distribution.apply", { token: preview.token, selected });
+    assert(applied.items.every(item => item.plugin), JSON.stringify(applied));
+  }
+  await page.reload();
+  const main = page.getByRole("navigation", { name: "主导航" });
+  await openPluginCenter(page);
+  await page.getByRole("button", { name: /已安装插件.*3/ }).waitFor();
+  const groupButton = page.getByRole("button", { name: "虚构 HGhub 合集", exact: true });
+  assert.equal(await groupButton.count(), 1, "Sources from one manifest form one collapsed group");
+  await page.getByText(base + "/distribution/box.json", { exact: true }).waitFor();
+  const groupSwitch = page.getByRole("switch", { name: "启用 虚构 HGhub 合集 插件组", exact: true });
+  const singletonSwitch = page.getByRole("switch", { name: "启用 虚构 TVBox 订阅 插件组", exact: true });
+  assert.equal(await groupSwitch.count(), 1, "A manifest group has its own switch");
+  assert.equal(await singletonSwitch.count(), 1, "A manifest with one installed plugin still has a group switch");
+  const waitSwitch = (locator, checked) => locator.and(page.locator(`[aria-checked="${checked}"]`)).waitFor();
+  assert.equal(await page.getByRole("button", { name: /查看 虚构好片库/ }).count(), 0);
+  await groupButton.click();
+  const groupDetail = page.getByRole("region", { name: "分组详情" });
+  assert(await groupDetail.isVisible(), "Selecting a group opens its details");
+  await groupDetail.getByRole("heading", { name: "虚构 HGhub 合集", exact: true }).waitFor();
+  await groupDetail.getByRole("button", { name: /^虚构好片库/ }).click();
+  const pluginDetail = page.getByRole("region", { name: "插件详情" });
+  await pluginDetail.getByRole("button", { name: "检测来源", exact: true }).click();
+  await pluginDetail.getByText("检测完成 1 / 1", { exact: true }).waitFor();
+  const checked = async () => (await host("list", {})).filter(plugin => plugin.sourceCheck).map(plugin => plugin.meta.id).sort();
+  assert.deepEqual(await checked(), ["fixture.health-good"]);
+  await groupButton.click();
+  await groupDetail.getByRole("button", { name: "检测此组", exact: true }).click();
+  await groupDetail.getByText("检测完成 2 / 2", { exact: true }).waitFor();
+  assert.deepEqual(await checked(), ["fixture.health-gone", "fixture.health-good"]);
+  await groupDetail.getByText(base + "/distribution/group.json", { exact: true }).waitFor();
+  await groupDetail.getByRole("button", { name: /虚构旧片库.*失效/ }).waitFor();
+  const collapseGroup = page.getByRole("button", { name: "收起 虚构 HGhub 合集", exact: true });
+  await collapseGroup.click();
+  assert(await groupDetail.isVisible(), "Collapsing members keeps the group details open");
+  assert.equal(await page.getByRole("button", { name: /查看 虚构好片库/ }).count(), 0);
+  await page.getByRole("button", { name: "展开 虚构 HGhub 合集", exact: true }).click();
+  await page.getByRole("button", { name: /查看 虚构好片库/ }).waitFor();
+  const goodSwitch = page.getByRole("switch", { name: "启用 虚构好片库", exact: true });
+  const goneSwitch = page.getByRole("switch", { name: "启用 虚构旧片库", exact: true });
+  await goneSwitch.click();
+  await waitSwitch(goneSwitch, false);
+  await groupSwitch.click();
+  await waitSwitch(groupSwitch, false);
+  assert.equal(await collapseGroup.getAttribute("aria-expanded"), "true", "The group switch does not collapse the group");
+  assert(await groupDetail.getByRole("button", { name: "检测此组", exact: true }).isDisabled(), "A disabled group cannot be checked");
+  await waitSwitch(goodSwitch, true);
+  await page.getByText("随组停用", { exact: true }).waitFor();
+  await goodSwitch.click();
+  await waitSwitch(goodSwitch, false);
+  await goodSwitch.click();
+  await waitSwitch(goodSwitch, true);
+  await singletonSwitch.click();
+  await waitSwitch(singletonSwitch, false);
+  assert((await host("list", {})).every(plugin => !plugin.enabled), "Turning off both groups makes their members unavailable");
+  assert(await page.getByRole("button", { name: "一键检测", exact: true }).isDisabled());
+  await groupSwitch.click();
+  await waitSwitch(groupSwitch, true);
+  await waitSwitch(goneSwitch, false);
+  assert((await host("list", {})).find(p => p.meta.id === "fixture.health-good").enabled);
+  assert(!(await host("list", {})).find(p => p.meta.id === "fixture.health-gone").enabled);
+  await goneSwitch.click();
+  await waitSwitch(goneSwitch, true);
+  await singletonSwitch.click();
+  await waitSwitch(singletonSwitch, true);
+  await page.getByRole("button", { name: "一键检测", exact: true }).click();
+  await page.getByText(/2 可浏览 · 0 待复测 · 1 失效/).waitFor();
+  const list = await host("list", {});
+  assert.equal(list.find(p => p.meta.id === "fixture.health-gone").sourceCheck.state, "unavailable");
+  await page.screenshot({ path: join(output, "source-management.png") });
+
+  const phone = await browser.newPage({
+    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36",
+  });
+  try {
+    await phone.route("**/__hpp_test_ipc", async route => route.fulfill({ json: await dispatch(JSON.parse(route.request().postData())) }));
+    await phone.addInitScript(() => localStorage.setItem("hpp.preferences", JSON.stringify({ homeMode: "multiple", homeIds: [] })));
+    await phone.goto(page.url());
+    await openPluginCenter(phone);
+    const group = phone.getByRole("button", { name: "虚构 HGhub 合集", exact: true });
+    await group.click();
+    const detail = phone.getByRole("region", { name: "分组详情" });
+    await detail.getByRole("button", { name: "检测此组", exact: true }).waitFor();
+    assert(!(await group.isVisible()), "On mobile the group details replace the roster");
+    await phone.getByRole("button", { name: "返回", exact: true }).click();
+    await group.waitFor();
+  } finally {
+    await phone.close();
+  }
+
+  await selectCategorySource(page, "虚构好片库");
+  const initialViewport = page.viewportSize();
+  await page.getByRole("button", { name: "展开全部片源", exact: true }).click();
+  const overview = page.getByRole("dialog", { name: "全部片源", exact: true });
+  const tile = overview.getByRole("button", { name: "虚构好片库", exact: true });
+  for (const size of [initialViewport, { width: 1920, height: 1080 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    const [dialogBounds, tileBounds] = await Promise.all([overview.boundingBox(), tile.boundingBox()]);
+    const coverage = (dialogBounds.width * dialogBounds.height) / (size.width * size.height);
+    assert(coverage >= 2 / 3 && coverage <= 4 / 5, `Source overview covers ${(coverage * 100).toFixed(1)}% at ${size.width}×${size.height}`);
+    assert(tileBounds.width >= 120 && tileBounds.height >= 50, "Source tiles have room for reading and tapping");
+  }
+  await page.setViewportSize(initialViewport);
+  await page.keyboard.press("Escape");
+  await overview.waitFor({ state: "hidden" });
+  const picker = page.getByRole("button", { name: "找片源" });
+  const options = page.getByRole("navigation", { name: "分类片源" });
+  const boxSource = options.getByRole("button", { name: "虚构盒子片库", exact: true });
+  assert.equal(await options.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
+  await boxSource.click();
+  await boxSource.and(page.locator('[aria-pressed="true"]')).waitFor();
+  await picker.click();
+  const filter = page.getByRole("searchbox", { name: "搜索片源名称", exact: true });
+  await filter.fill("虚构好片库");
+  await boxSource.waitFor({ state: "hidden" });
+  await page.keyboard.press("Escape");
+  await filter.waitFor({ state: "hidden" });
+  assert(await picker.evaluate(button => button === document.activeElement));
+  await boxSource.and(page.locator('[aria-pressed="true"]')).waitFor();
+  await picker.click();
+  assert.equal(await options.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
+  await page.getByRole("checkbox", { name: /显示失效源/ }).check();
+  await options.getByRole("button", { name: /虚构旧片库.*失效/ }).click();
+  await page.getByText("虚构站点已变化", { exact: true }).waitFor();
+  distributionFiles.set("/distribution/gone.js", makePlugin("gone", "虚构旧片库", good));
+  await page.evaluate(async code => {
+    const { pluginCommand } = await import("/src/plugins/client.ts");
+    await pluginCommand("import", { code });
+  }, distributionFiles.get("/distribution/gone.js"));
+  await page.getByText("虚构站点已变化", { exact: true }).waitFor({ state: "hidden" });
+
+  await main.getByRole("button", { name: "搜索", exact: true }).click();
+  await page.getByRole("textbox", { name: "搜索所有插件" }).fill("山间来信");
+  await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
+  const merged = page.locator(".legacy-search-poster").filter({ hasText: "山间来信" });
+  await merged.filter({ hasText: "TVBox" }).filter({ hasText: "HGhub" }).waitFor();
+  await page.screenshot({ path: join(output, "search-source-labels.png") });
+  await merged.click();
+  const choice = page.locator(".hpp-source-choice");
+  await choice.getByRole("button", { name: /虚构盒子片库.*TVBox/ }).waitFor();
+  await choice.getByRole("button", { name: /虚构好片库.*HGhub/ }).waitFor();
+  await page.screenshot({ path: join(output, "mixed-source-search.png") });
+  report.passed.push("Desktop and mobile group details, independent folding, group and individual switches, single and group check scopes, category filtering, same-version replacement, and mixed source labels");
+
+  for (const plugin of await host("list", {})) await host("remove", { id: plugin.meta.id });
+  const probes = [];
+  const slow = createServer((_, response) => {
+    probes.push(response);
+    slow.emit("probe-" + probes.length);
+  });
+  slow.listen(0, "127.0.0.1");
+  try {
+    await once(slow, "listening");
+    const url = "http://127.0.0.1:" + slow.address().port;
+    const slowGroup = { name: "并发检测合集", plugins: [] };
+    for (let i = 0; i < 10; i++) {
+      const suffix = "scan-" + i;
+      const name = "并发检测来源 " + i;
+      distributionFiles.set("/distribution/" + suffix + ".js", makePlugin(suffix, name,
+        'await hg.http.fetch({url:' + JSON.stringify(url) + '});' + good));
+      slowGroup.plugins.push({ id: "fixture.health-" + suffix, name, version: "1.0.0", url: "./" + suffix + ".js" });
+    }
+    distributionFiles.set("/distribution/slow.json", JSON.stringify(slowGroup));
+    const preview = await host("distribution.preview", { kind: "hpp", locations: [base + "/distribution/slow.json"] });
+    const applied = await host("distribution.apply", { token: preview.token, selected: preview.items.map(item => item.key) });
+    assert(applied.items.every(item => item.plugin), JSON.stringify(applied));
+    await page.reload();
+    await openPluginCenter(page);
+    await page.getByRole("button", { name: /已安装插件.*10/ }).waitFor();
+    await Promise.all([
+      once(slow, "probe-8", { signal: AbortSignal.timeout(5000) }),
+      page.getByRole("button", { name: "一键检测", exact: true }).click(),
+    ]).catch(error => {
+      throw new Error(`Expected eight concurrent probes, received ${probes.length}`, { cause: error });
+    });
+    assert.equal(probes.length, 8, "Eight sources are checked before any upstream response is released");
+    const refilled = once(slow, "probe-9", { signal: AbortSignal.timeout(5000) });
+    probes[0].end("available");
+    await refilled;
+    await page.getByRole("button", { name: "停止检测", exact: true }).click();
+    await page.getByText(/已停止 · 1 可浏览 · 0 待复测 · 0 失效/).waitFor();
+    assert.equal(probes.length, 9, "Stopping leaves the tenth source queued");
+    const saved = (await host("list", {})).filter(plugin => plugin.sourceCheck?.state === "available");
+    assert.equal(saved.length, 1, "The completed check is retained in the real host after stopping");
+    await openSettings(page);
+    const concurrency = page.getByRole("combobox", { name: "检测并发数", exact: true });
+    assert.equal(await concurrency.inputValue(), "8");
+    await concurrency.selectOption("2");
+    await page.reload();
+    await openSettings(page);
+    assert.equal(await concurrency.inputValue(), "2");
+    await openPluginCenter(page);
+    await page.getByRole("button", { name: slowGroup.name, exact: true }).click();
+    await Promise.all([
+      once(slow, "probe-11", { signal: AbortSignal.timeout(5000) }),
+      groupDetail.getByRole("button", { name: "检测此组", exact: true }).click(),
+    ]);
+    await groupDetail.getByText("正在检测 2 个", { exact: true }).waitFor({ timeout: 5000 });
+    assert.equal(await groupDetail.getByRole("button", { name: /检测中$/ }).count(), 2);
+    const nextSlot = once(slow, "probe-12", { signal: AbortSignal.timeout(5000) });
+    probes[9].end("available");
+    await nextSlot;
+    await groupDetail.getByRole("button", { name: "停止检测此组", exact: true }).click();
+    await groupDetail.getByText("已停止 · 已检测 1 / 10", { exact: true }).waitFor();
+    assert.equal(probes.length, 12, "Three probes start at limit two after one completion and cancellation");
+    report.passed.push("Default limit eight, saved limit two on a group run, immediate slot refill, scoped progress and cancellation, and retention of completed results");
+  } finally {
+    await new Promise(resolve => {
+      slow.close(resolve);
+      slow.closeAllConnections();
+    });
+  }
+}

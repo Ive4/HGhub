@@ -5,7 +5,7 @@ use axum::{
     routing::get,
     Router,
 };
-use hghub_hpp::PluginManager;
+use hghub_hpp::{manager::ImportKind, PluginManager};
 use serde_json::json;
 use std::{
     collections::HashMap,
@@ -44,7 +44,11 @@ async fn opaque_document_import_preserves_origin_and_isolates_invalid_files() {
             ]}).to_string().into_bytes()),
         ]))));
     let preview = manager
-        .preview_import(vec![uri.into(), large.into(), invalid.into()], "documents")
+        .preview_import(
+            ImportKind::Hpp,
+            vec![uri.into(), large.into(), invalid.into()],
+            "documents",
+        )
         .await
         .unwrap();
     assert!(preview.items[0].error.is_none());
@@ -74,7 +78,7 @@ async fn opaque_document_import_preserves_origin_and_isolates_invalid_files() {
     assert_eq!(plugin.source.as_deref(), Some(uri));
     assert_eq!(plugin.status, "disabled");
     let preview = manager
-        .preview_import(vec![list.into()], "document-list")
+        .preview_import(ImportKind::Hpp, vec![list.into()], "document-list")
         .await
         .unwrap();
     assert_eq!(preview.items[0].source, "https://plugins.example/demo.js");
@@ -140,7 +144,7 @@ async fn granted_directory_resolves_opaque_ids_and_only_reads_selected_plugins()
         .unwrap()
         .with_document_reader(reader.clone());
     let preview = manager
-        .preview_import(vec![list.into()], "directory")
+        .preview_import(ImportKind::Hpp, vec![list.into()], "directory")
         .await
         .unwrap();
     assert_eq!(*reader.reads.lock().unwrap(), vec![list]);
@@ -233,7 +237,11 @@ async fn cancelling_directory_preview_stops_before_resolving_next_entry() {
         let manager = manager.clone();
         tokio::spawn(async move {
             manager
-                .preview_import(vec!["content://provider/list".into()], "cancel-directory")
+                .preview_import(
+                    ImportKind::Hpp,
+                    vec!["content://provider/list".into()],
+                    "cancel-directory",
+                )
                 .await
         })
     };
@@ -273,7 +281,7 @@ async fn local_manifest_selection_identity_failures_install_only_and_recovery() 
         .to_string_lossy()
         .into_owned();
     let preview = manager
-        .preview_import(vec![location.clone()], "local-preview")
+        .preview_import(ImportKind::Hpp, vec![location.clone()], "local-preview")
         .await
         .unwrap();
     assert_eq!(preview.items.len(), 4);
@@ -369,6 +377,7 @@ async fn local_manifest_selection_identity_failures_install_only_and_recovery() 
     assert_eq!(detail["title"], "保留用户设置");
     let p = manager
         .preview_import(
+            ImportKind::Hpp,
             vec![files.path().join("one.js").to_string_lossy().into_owned()],
             "single",
         )
@@ -407,10 +416,15 @@ async fn serve(State(state): State<Shared>, uri: Uri, headers: HeaderMap) -> Res
             .body(Body::empty())
             .unwrap();
     }
-    if path == "/slow" {
+    if path == "/slow" || path == "/slow.js" {
         tokio::time::sleep(Duration::from_millis(600)).await;
     }
-    let content = state.lock().unwrap().files.get(&path).cloned();
+    let state = state.lock().unwrap();
+    let content = state
+        .files
+        .get(uri.path_and_query().unwrap().as_str())
+        .or_else(|| state.files.get(&path))
+        .cloned();
     Response::builder()
         .status(if content.is_some() { 200 } else { 404 })
         .body(Body::from(content.unwrap_or_default()))
@@ -430,6 +444,1288 @@ async fn server() -> (String, Shared, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
+async fn tvbox_import_requires_a_kind_and_preserves_it_on_large_subscription_refresh() {
+    use hghub_hpp::ipc::dispatch;
+
+    let (base, state, server) = server().await;
+    let location = format!("{base}/set/large");
+    let sites = (0..1423)
+        .map(|index| json!({"key":format!("entry-{index}"), "name":format!("Source {index}"), "type":1, "api":"./api"}))
+        .collect::<Vec<_>>();
+    let data = json!({"sites": sites, "parses": "x".repeat(2 * 1024 * 1024)}).to_string();
+    state.lock().unwrap().files.extend([
+        ("/set/large".into(), data),
+        ("/set/plugin.js".into(), SOURCE.into()),
+        (
+            "/set/tvbox.json".into(),
+            json!({"sites":[{"key":"small","name":"Small TVBox","type":1,"api":"./api"}]})
+                .to_string(),
+        ),
+    ]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let preview_action = "distribution.preview";
+    let missing_kind = dispatch(
+        &manager,
+        preview_action.into(),
+        json!({"locations":[location],"requestId":"missing-kind"}),
+    )
+    .await;
+    assert_eq!(missing_kind.unwrap_err().code, "INVALID_ARGUMENT");
+    assert!(state.lock().unwrap().requests.is_empty());
+
+    let wrong_mode = dispatch(&manager, preview_action.into(), json!({"kind":"hpp","locations":[format!("{base}/set/tvbox.json")],"requestId":"wrong-hpp"})).await.unwrap();
+    assert!(wrong_mode["items"][0]["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("plugins"));
+    let wrong_mode = dispatch(&manager, preview_action.into(), json!({"kind":"tvbox","locations":[format!("{base}/set/plugin.js")],"requestId":"wrong-tvbox"})).await.unwrap();
+    assert_eq!(wrong_mode["items"][0]["error"]["code"], "INVALID_ARGUMENT");
+
+    let preview = dispatch(
+        &manager,
+        preview_action.into(),
+        json!({"kind":"tvbox","locations":[location],"requestId":"large-tvbox"}),
+    )
+    .await
+    .unwrap();
+    let items = preview["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1423);
+    assert!(items.iter().all(|item| item["error"].is_null()));
+    assert_eq!(items[1422]["source"], format!("{base}/set/api"));
+    assert_eq!(preview["subscriptions"][0]["kind"], "tvbox");
+    let saved = dispatch(
+        &manager,
+        "subscriptions.save".into(),
+        json!({"token":preview["token"],"location":location}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved["subscriptions"][0]["kind"], "tvbox");
+    let subscription = saved["subscriptions"][0]["id"].clone();
+    drop(manager);
+
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let refreshed = dispatch(
+        &manager,
+        "subscriptions.refresh".into(),
+        json!({"id":subscription,"requestId":"refresh-large-tvbox"}),
+    )
+    .await
+    .unwrap();
+    let selected = &refreshed["items"][1422];
+    assert_eq!(selected["name"], "Source 1422");
+    let applied = dispatch(&manager, "distribution.apply".into(), json!({"token":refreshed["token"],"selected":[selected["key"]],"installOnly":true,"requestId":"apply-large-tvbox"})).await.unwrap();
+    assert_eq!(applied["items"][0]["plugin"]["meta"]["name"], "Source 1422");
+    server.abort();
+}
+
+#[tokio::test]
+async fn tvbox_js_spiders_resolve_opaque_episodes_through_the_hpp_player() {
+    let (base, state, server) = server().await;
+    let vod = json!({"vod_id":"one", "vod_name":"Spider fixture", "vod_play_from":"main", "vod_play_url":"第一集$opaque-episode"});
+    let site = format!("{base}/set/list");
+    let catvod = r#"
+        import { Spider } from 'catvod';
+        import { payload } from './helper.js';
+        export default class extends Spider {
+          async init(ext) { this.ext = JSON.parse(ext); }
+          homeContent() { return { class: [{type_id:'movie',type_name:'Demo'}] }; }
+          homeVideoContent() { return { list: [payload] }; }
+          categoryContent(tid, pg) { return this.page([payload], pg, 20); }
+          async searchContent() { return JSON.parse((await this.net.req(this.ext.url)).content); }
+          detailContent(ids) { if (ids[0] !== 'one') throw Error('wrong ids'); return this.homeVideoContent(); }
+          playerContent(flag, id) {
+            if (flag !== 'main' || id !== 'opaque-episode') throw Error('wrong episode');
+            return {parse:1,type:'application/vnd.apple.mpegurl',url:new URL('playlist',this.ext.url).href,header:{'X-Spider-Fixture':'catvod'}};
+          }
+        }
+    "#;
+    let drpy = r#"
+        import asset from 'assets://js/lib/cheerio.min.js';
+        import 'assets://js/lib/crypto-js.js';
+        import { payload } from './helper.js';
+        let rule;
+        export default {
+          init(ext) { rule = JSON.parse(req(ext).content); },
+          home() { return {class:[{type_id:'movie',type_name:asset.jinja2('{{category}}',{category:'Demo'})}]}; },
+          homeVod() { return JSON.stringify({list:[payload]}); },
+          category() { return this.homeVod(); },
+          search() {
+            local.set('rule', 'visit', 'visited');
+            if (local.get('rule', 'visit') !== 'visited') throw Error('wrong storage');
+            const [row] = pdfa('<ul><li><a href="/one">First</a></li></ul>', 'li');
+            if (pdfh(row, 'a&&Text') !== 'First' || asset.jp('$.x[0]',{x:[2]})[0] !== 2) throw Error('wrong rule parser');
+            if (CryptoJS.MD5('a').toString() !== '0cc175b9c0f1b6a831c399e269772661') throw Error('wrong crypto');
+            return req(rule.url).content;
+          },
+          detail(id) { if (String(id) !== 'one') throw Error('wrong id'); return this.homeVod(); },
+          play(flag,id) {
+            if (flag !== 'main' || id !== 'opaque-episode') throw Error('wrong episode');
+            return JSON.stringify({parse:0,url:joinUrl(rule.url,'../movie.mp4'),header:{'X-Spider-Fixture':'drpy2'}});
+          },
+        };
+    "#;
+    let legacy = r#"
+        import 'assets://js/lib/cat.js';
+        import { payload } from './helper.js';
+        let config;
+        export function __jsEvalReturn() {
+          return {
+            init(options) { if (options.skey !== 'legacy' || options.stype !== 3) throw Error('wrong CatVod config'); config = options.ext; },
+            home() { return {class:[{type_id:'movie',type_name:'Demo'}]}; },
+            homeVod() { return {list:[payload]}; },
+            category(tid, pg) {
+              if (tid !== 'movie' || pg !== '1') throw Error('wrong category');
+              return {...this.homeVod(), pagecount: 2};
+            },
+            async search(query, quick, pg) {
+              if (query !== 'fixture' || quick || pg !== '1') throw Error('wrong search');
+              return (await req(config.url)).content;
+            },
+            detail(id) { if (id !== 'one') throw Error('wrong legacy id'); return this.homeVod(); },
+            play(flag, id, flags) {
+              if (flag !== 'main' || id !== 'opaque-episode' || flags[0] !== 'vip') throw Error('wrong legacy episode');
+              return {parse:0,url:joinUrl(config.url,'../movie.mp4'),header:'{"X-Spider-Fixture":"legacy"}'};
+            },
+          };
+        }
+    "#;
+    state.lock().unwrap().files.extend([
+        ("/set/list".into(), json!({"flags":["vip"], "sites":[
+            {"key":"modern","name":"CatVod","type":3,"api":"./cat.js","ext":{"url":format!("{base}/set/result")}},
+            {"key":"drpy2","name":"drpy2","type":3,"api":"./drpy2.min.js","ext":"./rule.js"},
+            {"key":"legacy","name":"Legacy CatVod","type":3,"api":"./legacy.js","ext":{"url":format!("{base}/set/result")}},
+            {"key":"jar","name":"Java","type":3,"api":"csp_Demo"},
+            {"key":"python","name":"Python","type":3,"api":"./python.py"}
+        ]}).to_string()),
+        ("/set/cat.js".into(), catvod.into()),
+        ("/set/drpy2.min.js".into(), drpy.into()),
+        ("/set/legacy.js".into(), legacy.into()),
+        ("/set/helper.js".into(), format!("export const payload = {vod};")),
+        ("/set/rule.js".into(), json!({"url":format!("{base}/set/result")}).to_string()),
+        ("/set/result".into(), json!({"list":[vod]}).to_string()),
+        ("/movie.mp4".into(), "fixture mp4".into()),
+        ("/set/playlist".into(), "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n".into()),
+        ("/set/segment.ts".into(), "fixture segment".into()),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let preview = manager
+        .preview_import(ImportKind::TvBox, vec![site], "spider-preview")
+        .await
+        .unwrap();
+    assert_eq!(
+        keys(&preview).len(),
+        3,
+        "{:#?}",
+        preview
+            .items
+            .iter()
+            .map(|item| &item.error)
+            .collect::<Vec<_>>()
+    );
+    for item in &preview.items[3..] {
+        assert_eq!(item.error.as_ref().unwrap().code, "UNSUPPORTED");
+    }
+    assert_eq!(state.lock().unwrap().requests.len(), 1);
+    let report = manager
+        .apply_import(
+            &preview.token,
+            keys(&preview),
+            false,
+            false,
+            "spider-install",
+        )
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for outcome in report.items {
+        let plugin = outcome.plugin.unwrap();
+        let id = &plugin.meta.id;
+        let categories = manager
+            .call(id, "catalog.getCategories", json!({}), "categories".into())
+            .await
+            .unwrap();
+        assert_eq!(categories[0]["label"], "Demo");
+        let home = manager
+            .call(id, "home.getSections", json!({}), "home".into())
+            .await
+            .unwrap();
+        assert_eq!(home["items"][0]["items"][0]["title"], "Spider fixture");
+        let category = manager
+            .call(
+                id,
+                "catalog.list",
+                json!({"categoryId":"movie"}),
+                "category".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(category["items"][0]["title"], "Spider fixture");
+        if plugin.meta.name == "Legacy CatVod" {
+            assert_eq!(category["next"], "2");
+        }
+        let results = manager
+            .call(
+                id,
+                "search.search",
+                json!({"query":"fixture"}),
+                "search".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(results["items"][0]["title"], "Spider fixture");
+        let detail = manager
+            .call(id, "media.getDetail", json!({"id":"one"}), "detail".into())
+            .await
+            .unwrap();
+        let media = manager
+            .prepare_media(
+                id,
+                json!({"mediaId":"one", "playlistId":detail["playlists"][0]["id"],
+            "episodeId":detail["playlists"][0]["episodes"][0]["id"],"reason":"play"}),
+                0,
+                None,
+                "play".into(),
+            )
+            .await
+            .unwrap();
+        let content = client
+            .get(media.url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        if plugin.meta.name == "CatVod" {
+            assert_eq!(media.format, "hls");
+            let segment = content
+                .lines()
+                .find(|line| line.starts_with("http://"))
+                .unwrap();
+            assert_eq!(
+                client
+                    .get(segment)
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+                "fixture segment"
+            );
+        } else {
+            assert_eq!(content, "fixture mp4");
+        }
+    }
+    let headers = state
+        .lock()
+        .unwrap()
+        .requests
+        .iter()
+        .filter(|(path, _)| path == "/movie.mp4" || path == "/set/segment.ts")
+        .map(|(_, headers)| headers["x-spider-fixture"].to_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(headers, ["catvod", "drpy2", "legacy"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn tvbox_spider_load_errors_describe_the_failed_download_or_script() {
+    let (base, state, server) = server().await;
+    state.lock().unwrap().files.extend([
+        (
+            "/config".into(),
+            json!({"sites":[
+                {"key":"html","name":"HTML instead of JS","type":3,"api":"./html.js"},
+                {"key":"dependency","name":"Missing dependency","type":3,"api":"./entry.js"},
+                {"key":"syntax","name":"Malformed JS","type":3,"api":"./syntax.js"}
+            ]})
+            .to_string(),
+        ),
+        (
+            "/html.js".into(),
+            "\u{feff} \n<!DOCTYPE HTML><title>Unavailable</title>".into(),
+        ),
+        (
+            "/entry.js".into(),
+            r#"import { name } from './missing.js';
+            export default {
+                home() { return {class:[{type_id:'ok',type_name:name}]}; },
+                detail() { return {}; }, play() { return {}; },
+            };"#
+            .into(),
+        ),
+        ("/syntax.js".into(), "export const =;".into()),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let manager = PluginManager::with_mode(dir.path().into(), Some(false)).unwrap();
+    let preview = manager
+        .preview_import(ImportKind::TvBox, vec![format!("{base}/config")], "preview")
+        .await
+        .unwrap();
+    let report = manager
+        .apply_import(&preview.token, keys(&preview), false, false, "install")
+        .await
+        .unwrap();
+    for (index, (code, expected)) in [
+        ("UPSTREAM_CHANGED", "HTML"),
+        ("UPSTREAM_ERROR", "HTTP 404"),
+        ("UPSTREAM_CHANGED", "语法"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = &report.items[index].plugin.as_ref().unwrap().meta.id;
+        let error = manager
+            .call(
+                id,
+                "catalog.getCategories",
+                json!({}),
+                format!("load-{index}"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code, "{error:?}");
+        assert!(error.message.contains(expected), "{error:?}");
+    }
+    state.lock().unwrap().files.insert(
+        "/missing.js".into(),
+        "export const name = 'Dependency recovered';".into(),
+    );
+    let id = &report.items[1].plugin.as_ref().unwrap().meta.id;
+    let categories = manager
+        .call(id, "catalog.getCategories", json!({}), "recovered".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        categories,
+        json!([{"id":"ok", "label":"Dependency recovered"}])
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn tvbox_spider_can_load_after_repeated_entry_download_failures() {
+    let (base, state, server) = server().await;
+    state.lock().unwrap().files.insert(
+        "/config".into(),
+        json!({"sites":[{"key":"retry","name":"Retry JS","type":3,"api":"./spider.js"}]})
+            .to_string(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let manager = PluginManager::with_mode(dir.path().into(), Some(false)).unwrap();
+    let preview = manager
+        .preview_import(ImportKind::TvBox, vec![format!("{base}/config")], "preview")
+        .await
+        .unwrap();
+    let report = manager
+        .apply_import(&preview.token, keys(&preview), false, false, "install")
+        .await
+        .unwrap();
+    let id = &report.items[0].plugin.as_ref().unwrap().meta.id;
+    for index in 0..32 {
+        assert!(manager
+            .call(
+                id,
+                "catalog.getCategories",
+                json!({}),
+                format!("load-{index}")
+            )
+            .await
+            .is_err());
+    }
+    state.lock().unwrap().files.insert(
+        "/spider.js".into(),
+        "export default {
+           home() { return {class:[{type_id:'ok',type_name:'Recovered'}]}; },
+           detail() { return {}; }, play() { return {}; },
+        };"
+        .into(),
+    );
+    let categories = manager
+        .call(id, "catalog.getCategories", json!({}), "recovered".into())
+        .await
+        .unwrap();
+    assert_eq!(categories, json!([{"id":"ok", "label":"Recovered"}]));
+    server.abort();
+}
+
+#[tokio::test]
+async fn tvbox_cancels_loading_a_spider_and_can_retry_it() {
+    let (base, state, server) = server().await;
+    state.lock().unwrap().files.extend([
+        (
+            "/config".into(),
+            json!({"sites":[{"key":"slow","name":"Slow JS","type":3,"api":"./slow.js"}]})
+                .to_string(),
+        ),
+        (
+            "/slow.js".into(),
+            r#"let initCalls = 0;
+            export default {
+            init() {
+                if (initCalls++ !== 0) return;
+                print('pending fixture initialization');
+                return new Promise(() => {});
+            },
+            home() { return {class:[{type_id:'retry',type_name:'Retry'}]}; },
+            detail() { return {}; }, play() { return {}; },
+        };"#
+            .into(),
+        ),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let preview = manager
+        .preview_import(
+            ImportKind::TvBox,
+            vec![format!("{base}/config")],
+            "slow-preview",
+        )
+        .await
+        .unwrap();
+    assert_eq!(keys(&preview).len(), 1);
+    let report = manager
+        .apply_import(&preview.token, keys(&preview), false, false, "slow-install")
+        .await
+        .unwrap();
+    let id = report.items[0].plugin.as_ref().unwrap().meta.id.clone();
+    let pending = {
+        let manager = manager.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            manager
+                .call(
+                    &id,
+                    "catalog.getCategories",
+                    json!({}),
+                    "cancel-spider".into(),
+                )
+                .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !state
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .any(|(path, _)| path == "/slow.js")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    manager.cancel("cancel-spider").await;
+    let cancelled = tokio::time::timeout(Duration::from_millis(350), pending)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(cancelled.code, "CANCELLED");
+    let initializing = {
+        let manager = manager.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            manager
+                .call(
+                    &id,
+                    "catalog.getCategories",
+                    json!({}),
+                    "cancel-init".into(),
+                )
+                .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !manager
+            .logs(&id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|log| log["text"] == "pending fixture initialization")
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    manager.cancel("cancel-init").await;
+    assert_eq!(initializing.await.unwrap().unwrap_err().code, "CANCELLED");
+    let categories = tokio::time::timeout(
+        Duration::from_secs(1),
+        manager.call(
+            &id,
+            "catalog.getCategories",
+            json!({}),
+            "retry-spider".into(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(categories[0]["label"], "Retry");
+    server.abort();
+}
+
+#[tokio::test]
+async fn tvbox_json_and_xml_sites_work_as_hpp_sources() {
+    let (base, state, server) = server().await;
+    let json_video = json!({
+        "vod_id": 7, "vod_name": "合成剧集", "vod_pic": "../cover.jpg",
+        "vod_play_from": "网页$$$主线$$$备用",
+        "vod_play_url": "第1集$/watch/one$$$第1集$/media/first.mp4#第2集$/media/second.mp4$$$第1集$/media/backup.mp4"
+    });
+    let xml_video = r#"<rss version="5.1"><list page="1" pagecount="1" recordcount="1">
+      <video><id>8</id><name>测试 &amp; 演示</name><pic>../cover.jpg</pic>
+      <dl><dd flag="page"><![CDATA[正片$/watch/one]]></dd>
+      <dd flag="hls"><![CDATA[正片$/media/main.m3u8?x=1&y=2]]></dd></dl></video>
+      </list><class><ty id="3">纪录片</ty></class></rss>"#;
+    state.lock().unwrap().files.extend([
+        (
+            "/set/list".into(),
+            json!({"sites":[
+                {"key":"json", "name":"JSON 演示", "type":1, "api":"./json"},
+                {"key":"xml", "name":"XML 演示", "type":0, "api":"./xml"},
+                {"key":"spider", "name":"脚本演示", "type":3, "api":"csp_Synthetic"}
+            ]})
+            .to_string(),
+        ),
+        (
+            "/set/json".into(),
+            json!({"class":[{"type_id":2,"type_name":"剧集"}], "list":[]}).to_string(),
+        ),
+        (
+            "/set/json?ac=detail&pg=1".into(),
+            json!({"list":[json_video]}).to_string(),
+        ),
+        (
+            "/set/json?ac=detail&t=2&pg=1".into(),
+            json!({"pagecount":"2","list":[json_video]}).to_string(),
+        ),
+        (
+            "/set/json?ac=detail&ids=7".into(),
+            json!({"list":[json_video]}).to_string(),
+        ),
+        ("/set/xml".into(), xml_video.into()),
+        ("/set/xml?wd=demo&pg=1".into(), xml_video.into()),
+        ("/set/xml?ac=videolist&ids=8".into(), xml_video.into()),
+        (
+            "/media/second.mp4".into(),
+            "synthetic progressive bytes".into(),
+        ),
+        (
+            "/media/main.m3u8?x=1&y=2".into(),
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n".into(),
+        ),
+    ]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let source = format!("{base}/download");
+    let preview = manager
+        .preview_import(ImportKind::TvBox, vec![source], "tvbox-preview")
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.items.len(),
+        3,
+        "list errors {:?}",
+        preview
+            .items
+            .iter()
+            .filter_map(|item| item.error.as_ref())
+            .collect::<Vec<_>>()
+    );
+    assert!(preview.items[0].source.ends_with("/set/json"));
+    assert!(preview.items[1].error.is_none());
+    assert_eq!(preview.items[2].error.as_ref().unwrap().code, "UNSUPPORTED");
+    assert_eq!(
+        state.lock().unwrap().requests.len(),
+        2,
+        "preview only downloads the configuration"
+    );
+    let report = manager
+        .apply_import(
+            &preview.token,
+            keys(&preview),
+            false,
+            false,
+            "tvbox-install",
+        )
+        .await
+        .unwrap();
+    let json_source = report.items[0].plugin.as_ref().unwrap();
+    let xml_source = report.items[1].plugin.as_ref().unwrap();
+    assert_eq!(json_source.status, "ready");
+    assert_eq!(xml_source.status, "ready");
+    let json_id = &json_source.meta.id;
+    let xml_id = &xml_source.meta.id;
+
+    let home = manager
+        .call(json_id, "home.getSections", json!({}), "home".into())
+        .await
+        .unwrap();
+    assert_eq!(home["items"][0]["items"][0]["title"], "合成剧集");
+    let categories = manager
+        .call(
+            json_id,
+            "catalog.getCategories",
+            json!({}),
+            "categories".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(categories, json!([{"id":"2", "label":"剧集"}]));
+    let page = manager
+        .call(
+            json_id,
+            "catalog.list",
+            json!({"categoryId":"2"}),
+            "category".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page["next"], "2");
+    assert_eq!(page["items"][0]["cover"], format!("{base}/cover.jpg"));
+    let results = manager
+        .call(
+            xml_id,
+            "search.search",
+            json!({"query":"demo"}),
+            "search".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(results["items"][0]["title"], "测试 & 演示");
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (source, media_id, episode_index) in [(json_id, "7", 1), (xml_id, "8", 0)] {
+        let detail = manager
+            .call(
+                source,
+                "media.getDetail",
+                json!({"id":media_id}),
+                "detail".into(),
+            )
+            .await
+            .unwrap();
+        if media_id == "7" {
+            let labels = detail["playlists"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|line| line["label"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(labels, ["主线", "备用", "网页"]);
+            assert_eq!(detail["playlists"][0]["episodes"][1]["episodeNumber"], 2);
+            let page = &detail["playlists"][2];
+            let playback = manager.call(
+                source, "media.resolvePlayback",
+                json!({"mediaId":media_id, "playlistId":page["id"], "episodeId":page["episodes"][0]["id"], "reason":"play"}),
+                "manual-page".into()
+            ).await.unwrap();
+            assert_eq!(playback["streams"][0]["kind"], "page");
+        } else {
+            assert_eq!(detail["playlists"][0]["label"], "hls");
+        }
+        let params = json!({"mediaId":media_id, "playlistId":detail["playlists"][0]["id"],
+            "episodeId":detail["playlists"][0]["episodes"][episode_index]["id"], "reason":"play"});
+        let media = manager
+            .prepare_media(source, params, 0, None, "play".into())
+            .await
+            .unwrap();
+        let body = client
+            .get(media.url)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        if media_id == "7" {
+            assert_eq!(body, "synthetic progressive bytes");
+        } else {
+            assert!(body.contains("#EXTM3U"));
+            assert!(!body.contains("segment.ts"));
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn tvbox_subscription_refresh_preserves_the_source_identity() {
+    let (base, state, server) = server().await;
+    let location = format!("{base}/set/list");
+    let config = |name: &str, api: &str| {
+        json!({"sites":[{"key":"sample", "name":name, "type":1, "api":api, "searchable":0}]})
+            .to_string()
+    };
+    state.lock().unwrap().files.extend([
+        ("/set/list".into(), config("初始片源", "./old")),
+        (
+            "/set/old".into(),
+            r#"{"class":[{"type_id":"test","type_name":"原有来源"}]}"#.into(),
+        ),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let manager = PluginManager::with_mode(dir.path().into(), Some(false)).unwrap();
+    let preview = manager
+        .preview_import(ImportKind::TvBox, vec![location.clone()], "preview")
+        .await
+        .unwrap();
+    assert_eq!(preview.subscriptions.len(), 1);
+    let saved = manager
+        .subscription_save(&preview.token, &location)
+        .await
+        .unwrap();
+    let initial = manager
+        .apply_import(&preview.token, keys(&preview), false, false, "install")
+        .await
+        .unwrap();
+    let initial = initial.items[0].plugin.as_ref().unwrap();
+    let id = initial.meta.id.clone();
+    assert!(!initial
+        .methods
+        .iter()
+        .any(|method| method == "search.search"));
+    drop(manager);
+    let path = dir.path().join(&id).join("plugin.js");
+    let code = std::fs::read_to_string(&path).unwrap();
+    let saved_config = code.lines().take(2).collect::<Vec<_>>().join("\n");
+    std::fs::write(
+        &path,
+        format!("{saved_config}\nexport default () => {{ throw Error('old adapter'); }};"),
+    )
+    .unwrap();
+    let manager = PluginManager::with_mode(dir.path().into(), Some(false)).unwrap();
+    let categories = manager
+        .call(&id, "catalog.getCategories", json!({}), "reopened".into())
+        .await
+        .unwrap();
+    assert_eq!(categories, json!([{"id":"test", "label":"原有来源"}]));
+    let unchanged = manager
+        .subscription_refresh(&saved.subscriptions[0].id, "same")
+        .await
+        .unwrap();
+    assert_eq!(unchanged.items[0].version, initial.meta.version);
+    state
+        .lock()
+        .unwrap()
+        .files
+        .insert("/set/list".into(), config("改名片源", "./new"));
+    let refreshed = manager
+        .subscription_refresh(&saved.subscriptions[0].id, "changed")
+        .await
+        .unwrap();
+    assert_eq!(refreshed.items[0].id, id);
+    assert_ne!(refreshed.items[0].version, initial.meta.version);
+    let checked = manager
+        .check_updates(vec![id.clone()], "updates")
+        .await
+        .unwrap();
+    assert_eq!(checked.statuses[0].status, "available");
+    let updated = manager
+        .apply_import(&refreshed.token, keys(&refreshed), false, false, "update")
+        .await
+        .unwrap();
+    assert_eq!(
+        updated.items[0].plugin.as_ref().unwrap().meta.name,
+        "改名片源"
+    );
+    assert_eq!(manager.list().await.len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn kazumi_index_installs_selected_rules_and_plays_through_hpp() {
+    use hghub_hpp::ipc::dispatch;
+
+    let (base, state, server) = server().await;
+    let location = format!("{base}/download#rules");
+    let index = |api_version: &str| {
+        json!([
+            {"name":"XPath","version":"1.0","lastUpdate":123},
+            {"name":"Api","version":api_version,"lastUpdate":123},
+            {"name":"NotSelected","version":"1.0","lastUpdate":123}
+        ])
+        .to_string()
+    };
+    let api_rule = |version: &str| {
+        json!({
+        "api":"9", "version":version, "name":"Api", "baseURL":base,
+        "searchMode":"api", "chapterMode":"api",
+        "referer":format!("{base}/player"),
+        "searchApiConfig":{
+            "request":{"method":"GET","url":format!("{base}/search"),"query":{"keyword":"@keyword"}},
+            "listPath":"$.results[*]","namePath":"$.title","sourcePath":"$.id"
+        },
+        "chapterApiConfig":{
+            "request":{"url":format!("{base}/details/@source")},"format":"nested",
+            "roadsPath":"$.sources[*]","roadNamePath":"$.label","episodesPath":"$.episodes[*]",
+            "episodeNamePath":"$.name","episodeUrlPath":"$.link"
+        }
+    }).to_string()
+    };
+    let api_details = |reordered: bool| {
+        let mut episodes = vec![
+            json!({"name":"正片","link":"/video.mp4"}),
+            json!({"name":"正片","link":"/watch"}),
+        ];
+        if reordered {
+            episodes.reverse();
+        }
+        let mut roads = vec![
+            json!({"label":"普通线路","episodes":episodes}),
+            json!({"label":"普通线路","episodes":[{"name":"正片","link":"/alt.mp4"}]}),
+        ];
+        if reordered {
+            roads.reverse();
+        }
+        json!({"sources":roads}).to_string()
+    };
+    state.lock().unwrap().files.extend([
+        ("/set/list".into(), index("1.0")),
+        ("/set/Api.json".into(), api_rule("1.0")),
+        (
+            "/set/XPath.json".into(),
+            json!({
+                "api":"5","name":"XPath","version":"1.0","baseURL":base,
+                "searchURL":format!("{base}/html?q=@keyword"),
+                "searchList":"//div[contains(@class,'hit')]", "searchName":"//a/text()",
+                "searchResult":"//a", "chapterRoads":"//ul[@class='road']",
+                "chapterResult":"//li/a"
+            })
+            .to_string(),
+        ),
+        (
+            "/search?keyword=demo".into(),
+            json!({"results":[{"id":7,"title":"API 番剧"}]}).to_string(),
+        ),
+        ("/details/7".into(), api_details(false)),
+        (
+            "/html?q=demo".into(),
+            r#"<div class="hit"><a href="./episodes">XPath 番剧</a></div>"#.into(),
+        ),
+        (
+            "/episodes".into(),
+            r#"<ul class="road"><li><a href="/play-page">第 1 集</a></li><li><a href="/source-page">第 2 集</a></li></ul>"#.into(),
+        ),
+        (
+            "/play-page".into(),
+            format!(
+                r#"<script>player({{ container: ".player", url: "{base}/master.m3u8" }});</script>"#
+            ),
+        ),
+        (
+            "/source-page".into(),
+            r#"<script>window.playerConfig = { id: "episode-2", source: "\/video\u002emp4", containerId: "player" };</script>"#.into(),
+        ),
+        (
+            "/master.m3u8".into(),
+            "#EXTM3U\n#EXTINF:4,\npart.ts\n#EXT-X-ENDLIST\n".into(),
+        ),
+        ("/video.mp4".into(), "fixture media bytes".into()),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(data.path().into(), Some(false)).unwrap());
+    let preview = dispatch(
+        &manager,
+        "distribution.preview".into(),
+        json!({
+            "kind":"kazumi", "locations":[location], "requestId":"kazumi-preview"
+        }),
+    )
+    .await
+    .unwrap();
+    let rows = preview["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row["error"].is_null()));
+    assert_eq!(rows[1]["version"], "1.0.0");
+    assert_eq!(state.lock().unwrap().requests.len(), 2);
+    let token = preview["token"].as_str().unwrap();
+    let saved = manager.subscription_save(token, &location).await.unwrap();
+    let report = manager
+        .apply_import(
+            token,
+            rows[..2]
+                .iter()
+                .map(|row| row["key"].as_str().unwrap().to_owned())
+                .collect(),
+            false,
+            false,
+            "kazumi-install",
+        )
+        .await
+        .unwrap();
+    assert!(report.items.iter().all(|row| row.error.is_none()));
+    assert!(!state
+        .lock()
+        .unwrap()
+        .requests
+        .iter()
+        .any(|(path, _)| path == "/set/NotSelected.json"));
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut saved_item = None;
+    for (row, title, format, expected) in [
+        (&report.items[0], "XPath 番剧", "hls", "#EXTM3U"),
+        (
+            &report.items[1],
+            "API 番剧",
+            "progressive",
+            "fixture media bytes",
+        ),
+    ] {
+        let plugin = row.plugin.as_ref().unwrap();
+        assert_eq!(plugin.status, "ready");
+        assert_eq!(plugin.origin.as_ref().unwrap().kind, "kazumi");
+        let search = manager
+            .call(
+                &row.id,
+                "search.search",
+                json!({"query":"demo"}),
+                "search".into(),
+            )
+            .await
+            .unwrap();
+        let item = &search["items"][0];
+        assert_eq!(item["title"], title);
+        assert_eq!(item["type"], "anime");
+        if format == "hls" {
+            manager.set_enabled(&row.id, false).await.unwrap();
+            manager.set_enabled(&row.id, true).await.unwrap();
+        }
+        let detail = manager
+            .call(
+                &row.id,
+                "media.getDetail",
+                json!({"id":item["id"]}),
+                "detail".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail["title"], title);
+        let playlist = &detail["playlists"][0];
+        let episode = &playlist["episodes"][0];
+        assert_eq!(episode["index"], 1);
+        if format == "progressive" {
+            state
+                .lock()
+                .unwrap()
+                .files
+                .insert("/details/7".into(), api_details(true));
+        }
+        let params = json!({"mediaId":item["id"], "playlistId":playlist["id"], "episodeId":episode["id"], "reason":"play"});
+        let media = manager
+            .prepare_media(&row.id, params, 0, None, "kazumi-play".into())
+            .await
+            .unwrap();
+        assert_eq!(media.format, format);
+        let text = client
+            .get(media.url)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(text.starts_with(expected));
+        if format == "hls" {
+            let params = json!({"mediaId":item["id"], "playlistId":playlist["id"], "episodeId":playlist["episodes"][1]["id"], "reason":"play"});
+            let media = manager
+                .prepare_media(&row.id, params, 0, None, "kazumi-source-page".into())
+                .await
+                .unwrap();
+            assert_eq!(media.format, "progressive");
+            let body = client
+                .get(media.url)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert_eq!(body, "fixture media bytes");
+        } else {
+            let params = json!({"mediaId":item["id"], "playlistId":playlist["id"], "episodeId":playlist["episodes"][1]["id"], "reason":"play"});
+            let media = manager
+                .call(
+                    &row.id,
+                    "media.resolvePlayback",
+                    params,
+                    "kazumi-page".into(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(media["streams"][0]["kind"], "page");
+            saved_item = Some((row.id.clone(), item["id"].clone()));
+        }
+    }
+    let expected_referer = format!("{base}/player");
+    assert!(state
+        .lock()
+        .unwrap()
+        .requests
+        .iter()
+        .any(|(path, headers)| {
+            path == "/video.mp4"
+                && headers
+                    .get("referer")
+                    .is_some_and(|header| header == expected_referer.as_str())
+        }));
+    let (id, item) = saved_item.unwrap();
+    drop(manager);
+    let manager = PluginManager::with_mode(data.path().into(), Some(false)).unwrap();
+    let restored = manager
+        .call(&id, "media.getDetail", json!({"id":item}), "reopen".into())
+        .await
+        .unwrap();
+    assert_eq!(restored["title"], "API 番剧");
+    state.lock().unwrap().files.extend([
+        ("/set/list".into(), index("1.1")),
+        ("/set/Api.json".into(), api_rule("1.1")),
+    ]);
+    let refreshed = manager
+        .subscription_refresh(&saved.subscriptions[0].id, "kazumi-refresh")
+        .await
+        .unwrap();
+    assert_eq!(refreshed.items[1].id, id);
+    assert_eq!(refreshed.items[1].version, "1.1.0");
+    let checked = manager
+        .check_updates(vec![id.clone()], "kazumi-updates")
+        .await
+        .unwrap();
+    assert_eq!(checked.statuses[0].status, "available");
+    let updated = manager
+        .apply_import(
+            &checked.preview.token,
+            keys(&checked.preview),
+            false,
+            false,
+            "kazumi-install-update",
+        )
+        .await
+        .unwrap();
+    let plugin = updated.items[0].plugin.as_ref().unwrap();
+    assert_eq!(plugin.meta.id, id);
+    assert_eq!(plugin.meta.version, "1.1.0");
+    let detail = manager
+        .call(
+            &id,
+            "media.getDetail",
+            json!({"id":item}),
+            "after-update".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail["title"], "API 番剧");
+    server.abort();
+}
+
+#[tokio::test]
+async fn kazumi_catalog_browses_html_and_api_without_search() {
+    let (base, state, server) = server().await;
+    let xpath = json!({
+        "name":"HTML directory", "version":"1.0", "baseURL":base,
+        "searchURL":format!("{base}/find?q=@keyword"),
+        "searchList":"//li", "searchName":"//a", "searchResult":"//a",
+        "chapterRoads":"//ul", "chapterResult":"//a",
+        "hghubCatalog":{
+            "mode":"xpath",
+            "categories":[
+                {"id":"series", "label":"番剧", "url":"/directory/one/"},
+                {"id":"films", "label":"剧场版", "url":"/directory/films/"}
+            ],
+            "listPath":"//ul[@class='shows']/li", "namePath":"//a", "sourcePath":"//a",
+            "coverPath":"//img", "coverAttribute":"data-src", "nextPath":"//a[@rel='next']"
+        }
+    });
+    let api = json!({
+        "api":"9", "name":"API directory", "version":"1.0", "baseURL":base,
+        "searchMode":"api",
+        "searchApiConfig":{
+            "request":{"url":format!("{base}/api/search"),"query":{"keyword":"@keyword"}},
+            "listPath":"$.rows[*]", "namePath":"$.title", "sourcePath":"$.id"
+        },
+        "chapterMode":"api",
+        "chapterApiConfig":{
+            "request":{"url":format!("{base}/api/detail/@source")},
+            "roadsPath":"$.roads[*]"
+        },
+        "hghubCatalog":{
+            "mode":"api",
+            "categories":[{"id":"all", "label":"全部番剧", "url":"/api/list?offset=@offset&limit=@limit"}],
+            "listPath":"$.rows[*]", "namePath":"$.title", "sourcePath":"$.id",
+            "coverPath":"$.image", "totalPath":"$.count"
+        }
+    });
+    let mut linked_api = api.clone();
+    linked_api["name"] = json!("API directory with HTML episodes");
+    linked_api["searchApiConfig"]["sourceTemplate"] = json!("series/@source");
+    linked_api["chapterMode"] = json!("xpath");
+    linked_api["chapterResult"] = json!("//a");
+    let api_row = |id, title| json!({"id":id, "title":title, "image":"/covers/a.jpg"});
+    state.lock().unwrap().files.extend([
+        (
+            "/directory/one/".into(),
+            r#"<ul class="shows"><li><img data-src="../../covers/a.jpg"><a href="../../series/a/">风起星海</a></li></ul><a rel="next" href="../two/">下一页</a>"#.into(),
+        ),
+        (
+            "/directory/two/".into(),
+            r#"<ul class="shows"><li><a href="../../series/b">春日列车</a></li></ul><a rel="next" href="./">下一页</a>"#.into(),
+        ),
+        ("/directory/films/".into(), "<ul class='shows'></ul>".into()),
+        ("/find?q=demo".into(), "<li><a href='/series/a'>风起星海</a></li>".into()),
+        ("/series/a".into(), "<ul><li><a href='/video.mp4'>第1集</a></li></ul>".into()),
+        ("/series/7".into(), "<ul><li><a href='/video.mp4'>第1集</a></li></ul>".into()),
+        ("/api/list?offset=0&limit=1".into(), json!({"count":2,"rows":[api_row(7, "月岛旅店")]}).to_string()),
+        ("/api/list?offset=1&limit=1".into(), json!({"count":2,"rows":[api_row(8, "雨天放映室")]}).to_string()),
+        ("/api/search?keyword=demo".into(), json!({"rows":[api_row(7, "月岛旅店")]}).to_string()),
+        ("/api/detail/7".into(), json!({"roads":[{"name":"默认","episodes":[{"name":"第1集","url":"/video.mp4"}]}]}).to_string()),
+    ]);
+    let data = tempfile::tempdir().unwrap();
+    let manager = PluginManager::with_mode(data.path().into(), Some(false)).unwrap();
+    let preview = manager
+        .preview_import(
+            ImportKind::Kazumi,
+            vec![json!([xpath, api, linked_api]).to_string()],
+            "catalog-preview",
+        )
+        .await
+        .unwrap();
+    assert_eq!(keys(&preview).len(), 3);
+    let report = manager
+        .apply_import(
+            &preview.token,
+            keys(&preview),
+            false,
+            false,
+            "catalog-import",
+        )
+        .await
+        .unwrap();
+    assert!(report.items.iter().all(|row| row.error.is_none()));
+
+    for (row, category, first_title, next_title) in [
+        (&report.items[0], "series", "风起星海", "春日列车"),
+        (&report.items[1], "all", "月岛旅店", "雨天放映室"),
+        (&report.items[2], "all", "月岛旅店", "雨天放映室"),
+    ] {
+        let call = |method, args| manager.call(&row.id, method, args, method.to_owned());
+        let categories = call("catalog.getCategories", json!({})).await.unwrap();
+        let ids: Vec<_> = categories
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            if category == "series" {
+                vec!["series", "films"]
+            } else {
+                vec!["all"]
+            }
+        );
+        let page = call("catalog.list", json!({"categoryId":category,"limit":1}))
+            .await
+            .unwrap();
+        let item = &page["items"][0];
+        assert_eq!(item["title"], first_title);
+        assert_eq!(item["cover"], format!("{base}/covers/a.jpg"));
+        let next = call(
+            "catalog.list",
+            json!({"categoryId":category,"limit":1,"cursor":page["next"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(next["items"][0]["title"], next_title);
+        assert!(next["next"].is_null());
+        let detail = call("media.getDetail", json!({"id":item["id"]}))
+            .await
+            .unwrap();
+        assert_eq!(detail["playlists"][0]["episodes"][0]["label"], "第1集");
+        let search = call("search.search", json!({"query":"demo"}))
+            .await
+            .unwrap();
+        assert_eq!(search["items"][0]["id"], item["id"]);
+        let unknown = call("catalog.list", json!({"categoryId":"missing"}))
+            .await
+            .unwrap_err();
+        assert_eq!(unknown.code, "INVALID_ARGUMENT");
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn kazumi_catalog_rejects_duplicate_category_ids_during_import_preview() {
+    let rule = json!({
+        "name":"Duplicate categories", "version":"1.0", "baseURL":"https://anime.example/",
+        "searchURL":"https://anime.example/find?q=@keyword",
+        "searchList":"//li", "searchName":"//a", "searchResult":"//a", "chapterResult":"//a",
+        "hghubCatalog":{
+            "mode":"xpath",
+            "categories":[
+                {"id":"anime", "label":"番剧", "url":"/series/"},
+                {"id":"anime", "label":"剧场版", "url":"/films/"}
+            ],
+            "listPath":"//li", "namePath":"//a", "sourcePath":"//a"
+        }
+    });
+    let data = tempfile::tempdir().unwrap();
+    let manager = PluginManager::open(data.path().into()).unwrap();
+    let preview = manager
+        .preview_import(
+            ImportKind::Kazumi,
+            vec![rule.to_string()],
+            "invalid-catalog",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.items[0].error.as_ref().unwrap().code,
+        "INVALID_ARGUMENT"
+    );
+}
+
+#[tokio::test]
+async fn kazumi_share_link_and_pasted_rule_have_the_same_identity() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let data = tempfile::tempdir().unwrap();
+    let manager = PluginManager::open(data.path().into()).unwrap();
+    let rule = json!({
+        "name":"分享规则","version":"1.0","baseURL":"https://example.com",
+        "searchURL":"https://example.com/?q=@keyword","searchList":"//a",
+        "searchName":".","searchResult":".","chapterResult":"//a"
+    });
+    let pasted = manager
+        .preview_import(ImportKind::Kazumi, vec![rule.to_string()], "paste")
+        .await
+        .unwrap();
+    let link = format!("kazumi://{}", STANDARD.encode(rule.to_string()));
+    let shared = manager
+        .preview_import(ImportKind::Kazumi, vec![link], "share")
+        .await
+        .unwrap();
+    assert!(pasted.items[0].error.is_none());
+    assert!(shared.items[0].error.is_none());
+    assert_eq!(shared.items[0].name, "分享规则");
+    assert_eq!(shared.items[0].id, pasted.items[0].id);
+}
+
+#[tokio::test]
 async fn redirected_url_manifest_numeric_updates_stale_check_and_provenance() {
     let (base, state, server) = server().await;
     let list = |version: &str| {
@@ -443,7 +1739,7 @@ async fn redirected_url_manifest_numeric_updates_stale_check_and_provenance() {
     let manager = PluginManager::with_mode(dir.path().into(), Some(false)).unwrap();
     let source = format!("{base}/download");
     let preview = manager
-        .preview_import(vec![source.clone()], "remote")
+        .preview_import(ImportKind::Hpp, vec![source.clone()], "remote")
         .await
         .unwrap();
     assert_eq!(preview.name, "重定向列表");
@@ -572,7 +1868,10 @@ async fn update_url_precedes_manifest_identity_mismatch_and_download_cancellatio
         .any(|(p, _)| p == "/unused-list"));
     let m = manager.clone();
     let url = format!("{base}/slow");
-    let waiting = tokio::spawn(async move { m.preview_import(vec![url], "cancel-download").await });
+    let waiting = tokio::spawn(async move {
+        m.preview_import(ImportKind::Hpp, vec![url], "cancel-download")
+            .await
+    });
     tokio::time::sleep(Duration::from_millis(50)).await;
     manager.cancel("cancel-download").await;
     assert_eq!(waiting.await.unwrap().err().unwrap().code, "CANCELLED");
@@ -582,7 +1881,7 @@ async fn update_url_precedes_manifest_identity_mismatch_and_download_cancellatio
         .files
         .insert("/html".into(), "<!doctype html><title>Error</title>".into());
     let bad = manager
-        .preview_import(vec![format!("{base}/html")], "html")
+        .preview_import(ImportKind::Hpp, vec![format!("{base}/html")], "html")
         .await
         .unwrap();
     assert!(bad.items[0].error.is_some());

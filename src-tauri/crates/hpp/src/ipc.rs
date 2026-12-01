@@ -28,6 +28,9 @@ pub async fn dispatch(
     if let Some(action) = action.strip_prefix("library.") {
         return manager.library.operation(action, p);
     }
+    if let Some(action) = action.strip_prefix("sync.") {
+        return manager.sync_operation(action, p).await;
+    }
     let value = match action.as_str() {
         "host.media.configure" => json!({"changed": manager.configure_media(
             serde_json::from_value(p.clone()).map_err(|_| PluginError::invalid("播放能力格式无效"))?
@@ -69,9 +72,13 @@ pub async fn dispatch(
         ),
         "updates.dismiss" => json!(manager.dismiss_update(text(p, "id")?)?),
         "subscriptions.save" => {
-            json!(manager.subscription_save(text(p, "token")?, text(p, "location")?)?)
+            json!(
+                manager
+                    .subscription_save(text(p, "token")?, text(p, "location")?)
+                    .await?
+            )
         }
-        "subscriptions.remove" => json!(manager.subscription_remove(text(p, "id")?)?),
+        "subscriptions.remove" => json!(manager.subscription_remove(text(p, "id")?).await?),
         "subscriptions.refresh" => json!(
             manager
                 .subscription_refresh(text(p, "id")?, text(p, "requestId")?)
@@ -104,6 +111,9 @@ pub async fn dispatch(
         "distribution.preview" => json!(
             manager
                 .preview_import(
+                    serde_json::from_value(p["kind"].clone()).map_err(|_| PluginError::invalid(
+                        "请选择 HGhub 插件、TVBox 源或 Kazumi 规则"
+                    ))?,
                     serde_json::from_value(p["locations"].clone())
                         .map_err(|_| PluginError::invalid("缺少 locations 数组"))?,
                     text(p, "requestId")?
@@ -156,6 +166,17 @@ pub async fn dispatch(
                 )
                 .await?
         ),
+        "groups.enable" => {
+            manager
+                .set_group_enabled(
+                    text(p, "id")?,
+                    p["enabled"]
+                        .as_bool()
+                        .ok_or_else(|| PluginError::invalid("缺少 enabled"))?,
+                )
+                .await?;
+            Value::Null
+        }
         "retry" => json!(manager.retry(text(p, "id")?).await?),
         "remove" => {
             manager.remove(text(p, "id")?).await?;
@@ -181,6 +202,11 @@ pub async fn dispatch(
                 .endpoint_probe(text(p, "id")?, text(p, "requestId")?.into())
                 .await?
         }
+        "source.check" => json!(
+            manager
+                .check_source(text(p, "id")?, text(p, "requestId")?)
+                .await?
+        ),
         "endpoint.set" => json!(
             manager
                 .endpoint_set(text(p, "id")?, text(p, "endpointId")?)
@@ -220,7 +246,8 @@ pub async fn dispatch(
                     text(p, "requestId")?.into(),
                     method == "auth.submit",
                 )
-                .await?.json()
+                .await?
+                .json()
         }
         "call" => {
             manager
@@ -265,7 +292,17 @@ pub async fn dispatch(
                 )
                 .await?
         ),
-        "media.refresh" => json!(manager.refresh_media(text(p, "sessionId")?, p["version"].as_u64().ok_or_else(|| PluginError::invalid("缺少媒体版本"))?, text(p, "requestId")?.into()).await?),
+        "media.refresh" => json!(
+            manager
+                .refresh_media(
+                    text(p, "sessionId")?,
+                    p["version"]
+                        .as_u64()
+                        .ok_or_else(|| PluginError::invalid("缺少媒体版本"))?,
+                    text(p, "requestId")?.into()
+                )
+                .await?
+        ),
         "media.preload" => {
             manager
                 .preload_media(

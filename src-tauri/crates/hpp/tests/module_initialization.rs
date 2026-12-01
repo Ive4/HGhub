@@ -1,4 +1,4 @@
-use hghub_hpp::PluginManager;
+use hghub_hpp::{manager::ImportKind, PluginManager};
 use std::time::{Duration, Instant};
 
 fn source(top_level: &str) -> String {
@@ -73,7 +73,11 @@ for(let i=0;i<6;i++) {
     let file = dir.path().join("module.js");
     std::fs::write(&file, code).unwrap();
     let preview = manager
-        .preview_import(vec![file.to_string_lossy().into_owned()], "module-preview")
+        .preview_import(
+            ImportKind::Hpp,
+            vec![file.to_string_lossy().into_owned()],
+            "module-preview",
+        )
         .await
         .unwrap();
     assert!(

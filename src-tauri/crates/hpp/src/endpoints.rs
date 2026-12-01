@@ -31,7 +31,7 @@ impl PluginManager {
         let plugin = self.get(id).await?;
         {
             let mut p = plugin.lock().await;
-            if p.revision != revision || !p.entry.enabled {
+            if p.revision != revision || !p.entry.effective_enabled() {
                 return Err(PluginError::cancelled());
             }
             if p.entry.endpoint != selected {

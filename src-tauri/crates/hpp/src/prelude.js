@@ -146,7 +146,7 @@
       else if(kind===2){current=stack.pop()||null;}
       return current || "";
     },
-    async install(factory, config){
+    async install(factory, config, decodeXml, spider){
       const {meta,settings,endpoint,media,webLogin}=JSON.parse(config), log={};
       for(const level of ["debug","info","warn","error"])log[level]=(...args)=>sync("log",{level,text:args.map(v=>v instanceof Uint8Array?`Uint8Array(${v.length})`:typeof v==="string"?v:(()=>{try{return JSON.stringify(v);}catch{return String(v);}})()).join(" ")});
       const codec={
@@ -163,7 +163,18 @@
         html:{parse(html){scope();return node(sync("html.parse",{html}));}}
       };
       function node(handle){return Object.freeze({get tag(){return sync("html.node",{handle,op:"tag"});},select:selector=>sync("html.node",{handle,op:"select",selector}).map(node),first(selector){return this.select(selector)[0]??null;},text:()=>sync("html.node",{handle,op:"text"}),ownText:()=>sync("html.node",{handle,op:"ownText"}),attr:name=>sync("html.node",{handle,op:"attr",name}),attrs:()=>sync("html.node",{handle,op:"attrs"}),html:()=>sync("html.node",{handle,op:"html"}),outerHtml:()=>sync("html.node",{handle,op:"outerHtml"}),parent(){const h=sync("html.node",{handle,op:"parent"});return h===null?null:node(h);},children:()=>sync("html.node",{handle,op:"children"}).map(node)});}
-      factoryMode=true;try{plugin=await factory(hg);}finally{factoryMode=false;}
+      const bridge = spider && Object.freeze({
+        scope,
+        load(url) {
+          const result = spider.load(url, current, scope().deadline);
+          return typeof result === "string" ? unwrap(result) : result;
+        },
+        sync(op, args) { return unwrap(spider.sync(op, JSON.stringify(pack(args)), current, scope().deadline)); },
+      });
+      factoryMode=true;
+      try {
+        plugin=await (bridge ? factory(hg,decodeXml,bridge) : decodeXml===undefined ? factory(hg) : factory(hg,decodeXml));
+      } finally { factoryMode=false; }
       if(!plugin||typeof plugin!=="object")throw new PluginError("INTERNAL","工厂必须返回插件对象");
       const available=[];
       for(const [space,names] of Object.entries({media:["getDetail","resolvePlayback"],live:["getGroups","listChannels","resolve"],articles:methods.articles,resolver:["resolve"],search:["search"],home:["getSections"],catalog:["getCategories","list"],feed:["list"],endpoints:["list"],auth:methods.auth,ui:methods.ui,library:["listMedia"],progress:["report"],updates:["check"],comments:["list"],interact:[]})) {

@@ -18,6 +18,19 @@ pub struct Subscription {
     pub location: String,
     pub name: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ImportKind>,
+}
+impl From<SubscriptionPreview> for Subscription {
+    fn from(preview: SubscriptionPreview) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            location: preview.location,
+            name: preview.name,
+            description: preview.description,
+            kind: Some(preview.kind),
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,7 +119,7 @@ impl Updater {
         self.data.lock().unwrap().policy.clone()
     }
     fn queue_path(&self, id: &str) -> Result<PathBuf> {
-        Meta::parse(json!({"id":id,"name":id,"version":"0.0.1","protocol":1}))?;
+        Meta::parse(json!({"id":id,"name":"插件","version":"0.0.1","protocol":1}))?;
         Ok(self.root.join(".updates").join(format!("{id}.json")))
     }
     // Reserve before I/O, including failed/cancelled attempts. Manual checks never consult this gate.
@@ -155,24 +168,62 @@ impl Updater {
             .cloned()
             .ok_or_else(|| PluginError::new("NOT_FOUND", "订阅已移除"))
     }
-    pub(super) fn subscription_save(&self, preview: SubscriptionPreview) -> Result<()> {
+    pub(super) fn subscription_save(&self, mut preview: SubscriptionPreview) -> Result<()> {
         let mut url =
             url::Url::parse(&preview.location).map_err(|_| PluginError::invalid("订阅地址无效"))?;
         url.set_fragment(None);
-        let location = url.to_string();
+        preview.location = url.to_string();
         self.change(|s| {
-            if let Some(existing) = s.subscriptions.iter_mut().find(|v| v.location == location) {
+            if let Some(existing) = s
+                .subscriptions
+                .iter_mut()
+                .find(|v| v.location == preview.location)
+            {
                 existing.name = preview.name;
                 existing.description = preview.description;
+                existing.kind = Some(preview.kind);
             } else {
-                s.subscriptions.push(Subscription {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    location,
-                    name: preview.name,
-                    description: preview.description,
-                });
+                s.subscriptions.push(preview.into());
             }
         })
+    }
+    pub(super) fn commit_sync_subscriptions(
+        &self,
+        subscriptions: Vec<SubscriptionPreview>,
+        removed: &[String],
+        write_index: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if subscriptions.is_empty() && removed.is_empty() {
+            return write_index();
+        }
+        let mut saved = self.data.lock().unwrap();
+        let mut next = saved.clone();
+        next.subscriptions
+            .retain(|sub| !removed.contains(&sub.location));
+        for subscription in subscriptions {
+            if let Some(existing) = next
+                .subscriptions
+                .iter_mut()
+                .find(|sub| sub.location == subscription.location)
+            {
+                existing.kind = Some(subscription.kind);
+            } else {
+                next.subscriptions.push(subscription.into());
+            }
+        }
+        let path = self.root.join("updates.json");
+        atomic_write(&path, &serde_json::to_vec(&next).unwrap())?;
+        if let Err(error) = write_index() {
+            // Keep the original subscriptions if the matching plugin configuration could not be saved.
+            atomic_write(&path, &serde_json::to_vec(&*saved).unwrap()).map_err(|rollback| {
+                PluginError::internal(format!(
+                    "保存插件配置失败：{error}。恢复订阅失败：{rollback}"
+                ))
+            })?;
+            return Err(error);
+        }
+        *saved = next;
+        Ok(())
     }
     fn notice(&self, id: &str, status: &str, error: Option<PluginError>) -> Result<()> {
         self.change(|s| {
@@ -192,7 +243,8 @@ impl PluginManager {
         self.updater.policy_set(policy)?;
         Ok(self.update_state())
     }
-    pub fn subscription_remove(&self, id: &str) -> Result<UpdateState> {
+    pub async fn subscription_remove(&self, id: &str) -> Result<UpdateState> {
+        let _mutation = self.mutation.lock().await;
         self.updater.subscription_remove(id)?;
         Ok(self.update_state())
     }
@@ -242,7 +294,27 @@ impl PluginManager {
     }
     pub async fn subscription_refresh(&self, id: &str, request_id: &str) -> Result<ImportPreview> {
         let subscription = self.updater.subscription_get(id)?;
-        self.preview_import(vec![subscription.location], request_id)
+        let kind = match subscription.kind {
+            Some(kind) => kind,
+            None if self.list().await.into_iter().any(|plugin| {
+                plugin.origin.is_some_and(|origin| {
+                    crate::tvbox::Origin::from_kind(&origin.kind).is_some()
+                        && origin
+                            .manifest
+                            .as_deref()
+                            .and_then(|address| url::Url::parse(address).ok())
+                            .is_some_and(|mut address| {
+                                address.set_fragment(None);
+                                address.as_str() == subscription.location
+                            })
+                })
+            }) =>
+            {
+                ImportKind::TvBox
+            }
+            None => ImportKind::Hpp,
+        };
+        self.preview_import(kind, vec![subscription.location], request_id)
             .await
     }
     pub(super) async fn capture_updates(&self, candidates: &[Candidate]) -> Result<()> {
@@ -461,6 +533,7 @@ mod tests {
                 location: "https://list.example/index.json#fragment".into(),
                 name: "虚构列表".into(),
                 description: "test".into(),
+                kind: ImportKind::Hpp,
             })
             .unwrap();
         drop(updater);

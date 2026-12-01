@@ -3,6 +3,7 @@ use crate::{
     native::{Logs, Native},
     network::Network,
     store::{now, Store},
+    tvbox::Origin as TvBoxOrigin,
     web_login::{LoginCompletion, LoginRequest, WebLoginProvider},
     wire::Transfer,
     PluginError, Result,
@@ -24,6 +25,8 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
+
+mod spider;
 
 const PRELUDE: &str = include_str!("prelude.js");
 type Tokens = Arc<Mutex<HashMap<String, CancellationToken>>>;
@@ -274,7 +277,15 @@ impl Engine {
         endpoint: &Value,
         media: &crate::capabilities::MediaCapabilities,
         web_login: bool,
+        tvbox: Option<TvBoxOrigin>,
+        spider: Option<Rc<spider::Host>>,
     ) -> Result<Vec<String>> {
+        if let Some(host) = &spider {
+            self.runtime.set_loader(
+                spider::ModulesLoader(host.clone()),
+                spider::ModulesLoader(host.clone()),
+            );
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         *self.initialization_deadline.borrow_mut() = Some(deadline);
         *self.slice.borrow_mut() = Instant::now();
@@ -289,11 +300,20 @@ impl Engine {
                     .clone()
                     .ok_or(rquickjs::Error::Unknown)?
                     .restore(&ctx)?;
-                let p: rquickjs::Promise = install.call((
-                    factory,
-                    json!({"meta":meta,"settings":settings,"endpoint":endpoint,"media":media,"webLogin":web_login})
-                        .to_string(),
-                ))?;
+                let config = json!({"meta":meta,"settings":settings,"endpoint":endpoint,"media":media,"webLogin":web_login}).to_string();
+                let p: rquickjs::Promise = if tvbox.is_some() {
+                    let decode_xml = Function::new(ctx.clone(), |ctx: rquickjs::Ctx<'_>, xml: String| {
+                        crate::tvbox::decode_xml(&xml)
+                            .map_err(|error| rquickjs::Exception::throw_message(&ctx, &error))
+                    })?;
+                    if let Some(host) = &spider {
+                        install.call((factory, config, decode_xml, host.bridge(&ctx)?))?
+                    } else {
+                        install.call((factory, config, decode_xml))?
+                    }
+                } else {
+                    install.call((factory, config))?
+                };
                 Ok(Persistent::save(&ctx, p))
             })
             .map_err(|e| self.error(e))?;
@@ -389,6 +409,17 @@ struct Call {
     reply: oneshot::Sender<Result<Transfer>>,
     _permit: OwnedSemaphorePermit,
 }
+impl Call {
+    fn stop_reason(&self) -> Option<PluginError> {
+        if self.cancel.is_cancelled() {
+            Some(PluginError::cancelled())
+        } else if self.web_wait.is_none() && Instant::now() >= self.deadline {
+            Some(PluginError::timeout())
+        } else {
+            None
+        }
+    }
+}
 enum HostReply {
     Operation(Result<Transfer>),
     Login(Arc<LoginRequest>, Result<LoginCompletion>),
@@ -417,6 +448,7 @@ impl Worker {
         logs: Logs,
         media: crate::capabilities::MediaCapabilities,
         web_login: Option<Arc<dyn WebLoginProvider>>,
+        tvbox: Option<TvBoxOrigin>,
     ) -> Result<Self> {
         let (sender, mut receiver) = mpsc::channel::<Command>(40);
         let (ready_tx, ready_rx) = oneshot::channel();
@@ -437,6 +469,7 @@ impl Worker {
         let thread_fault = fault.clone();
         let thread_name = format!("hpp:{}", meta.id);
         let thread_media = media.clone();
+        let scheduler = tokio::runtime::Handle::current();
         let run_worker = move || {
             let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -452,12 +485,26 @@ impl Worker {
                 let make = || {
                     let e = Engine::new(logs.clone(), token_map.clone(), stop.clone())?;
                     e.inspect(&source)?;
+                    let spider = matches!(tvbox, Some(TvBoxOrigin::Spider)).then(|| {
+                        spider::Host::new(
+                            spider::Services {
+                                store: store.clone(),
+                                network: network.clone(),
+                                scheduler: scheduler.clone(),
+                                tokens: token_map.clone(),
+                            },
+                            stop.clone(),
+                            e.slice.clone(),
+                        )
+                    });
                     let methods = e.install(
                         &meta,
                         &settings,
                         &endpoint,
                         &thread_media,
                         web_login.is_some(),
+                        tvbox,
+                        spider,
                     )?;
                     Ok::<_, PluginError>((e, methods))
                 };
@@ -613,23 +660,30 @@ impl Worker {
                     let finished = std::mem::take(&mut *engine.finished.borrow_mut());
                     for (id, raw) in finished {
                         if let Some(c) = calls.remove(&id) {
+                            let stopped = c.stop_reason();
                             c.cancel.cancel();
                             engine.native.borrow_mut().clear(&id);
                             token_map.lock().unwrap().remove(&id);
-                            let result = (|| {
-                                let v: Value = serde_json::from_str(&raw)
-                                    .map_err(|_| PluginError::internal("无效插件结果"))?;
-                                if v["ok"] == true {
-                                    let value: Transfer =
-                                        serde_json::from_value(v["value"].clone())
-                                            .map_err(|_| PluginError::internal("无效插件数据"))?;
-                                    value.validate(8 * 1024 * 1024)?;
-                                    Ok(value)
-                                } else {
-                                    Err(serde_json::from_value(v["error"].clone())
-                                        .unwrap_or_else(|_| PluginError::internal("插件执行失败")))
-                                }
-                            })();
+                            let result = stopped.map_or_else(
+                                || {
+                                    let v: Value = serde_json::from_str(&raw)
+                                        .map_err(|_| PluginError::internal("无效插件结果"))?;
+                                    if v["ok"] == true {
+                                        let value: Transfer = serde_json::from_value(
+                                            v["value"].clone(),
+                                        )
+                                        .map_err(|_| PluginError::internal("无效插件数据"))?;
+                                        value.validate(8 * 1024 * 1024)?;
+                                        Ok(value)
+                                    } else {
+                                        Err(serde_json::from_value(v["error"].clone())
+                                            .unwrap_or_else(|_| {
+                                                PluginError::internal("插件执行失败")
+                                            }))
+                                    }
+                                },
+                                Err,
+                            );
                             if result.is_ok() {
                                 failures = 0;
                             } else if let Err(e) = &result {

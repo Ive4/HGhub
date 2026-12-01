@@ -1,5 +1,5 @@
 //! Tauri adapter; the development harness shares the exact same dispatcher.
-use hghub_hpp::{PluginManager, Result};
+use hghub_hpp::{manager::ImportKind, PluginManager, Result};
 use serde_json::Value;
 use std::sync::Arc;
 use tauri_plugin_dialog::DialogExt;
@@ -54,11 +54,16 @@ pub async fn pick_plugin_directory(app: tauri::AppHandle) -> Result<Value> {
 }
 
 #[tauri::command]
-pub async fn pick_plugin_files(app: tauri::AppHandle) -> Result<Vec<String>> {
+pub async fn pick_plugin_files(app: tauri::AppHandle, kind: ImportKind) -> Result<Vec<String>> {
     tauri::async_runtime::spawn_blocking(move || {
+        let (label, extensions): (&str, &[&str]) = match kind {
+            ImportKind::Hpp => ("HGhub 插件或列表", &["js", "mjs", "json"]),
+            ImportKind::TvBox => ("TVBox 配置", &["json"]),
+            ImportKind::Kazumi => ("Kazumi 规则或列表", &["json"]),
+        };
         app.dialog()
             .file()
-            .add_filter("HPP 插件或列表", &["js", "mjs", "json"])
+            .add_filter(label, extensions)
             .blocking_pick_files()
             .unwrap_or_default()
             .into_iter()

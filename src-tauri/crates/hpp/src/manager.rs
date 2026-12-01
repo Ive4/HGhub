@@ -20,9 +20,18 @@ use std::{
 mod distribution;
 #[path = "endpoints.rs"]
 mod endpoints;
+#[path = "plugin_groups.rs"]
+mod plugin_groups;
+#[path = "plugin_sync.rs"]
+mod plugin_sync;
+#[path = "source_health.rs"]
+mod source_health;
 #[path = "updater.rs"]
 mod updater;
-pub use distribution::{DocumentReader, ImportPreview, ImportReport, PluginOrigin, UpdateCheck};
+pub use distribution::{
+    DocumentReader, ImportKind, ImportPreview, ImportReport, PluginOrigin, UpdateCheck,
+};
+pub use source_health::{SourceCheck, SourceCheckUpdate};
 pub use updater::{Subscription, UpdatePolicy, UpdateState};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -30,6 +39,8 @@ pub use updater::{Subscription, UpdatePolicy, UpdateState};
 struct IndexEntry {
     meta: Meta,
     enabled: bool,
+    #[serde(default)]
+    group_disabled: bool,
     source: Option<String>,
     #[serde(default)]
     origin: Option<PluginOrigin>,
@@ -49,12 +60,15 @@ struct Installed {
     error: Option<PluginError>,
     revision: String,
     retired: bool,
+    source_health: source_health::SavedCheck,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInfo {
     pub meta: Meta,
     pub enabled: bool,
+    pub configured_enabled: bool,
+    pub group_enabled: bool,
     pub source: Option<String>,
     pub origin: Option<PluginOrigin>,
     pub can_restore: bool,
@@ -63,6 +77,8 @@ pub struct PluginInfo {
     pub error: Option<PluginError>,
     pub endpoint: Value,
     pub revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_check: Option<SourceCheck>,
 }
 pub struct PluginManager {
     media_capabilities: Mutex<crate::capabilities::MediaCapabilities>,
@@ -74,6 +90,7 @@ pub struct PluginManager {
     strict: Option<bool>,
     cooldown: Arc<Mutex<HashMap<String, Instant>>>,
     distribution: distribution::Distribution,
+    sync: plugin_sync::PluginSync,
     updater: updater::Updater,
     pub(crate) playback_gate: tokio::sync::RwLock<()>,
     pub(crate) resolver_preferences: crate::resolver_preferences::ResolverPreferences,
@@ -97,7 +114,10 @@ impl PluginManager {
         };
         for mut entry in index {
             let indexed = Meta::parse(serde_json::to_value(&entry.meta).unwrap())?;
-            let recovered = std::fs::read_to_string(root.join(&indexed.id).join("plugin.js"))
+            let dir = root.join(&indexed.id);
+            let code = std::fs::read_to_string(dir.join("plugin.js"));
+            let health = source_health::SavedCheck::open(&dir, code.as_deref().unwrap_or_default());
+            let recovered = code
                 .map_err(PluginError::from)
                 .and_then(|code| runtime::inspect(&code));
             let mut error = None;
@@ -113,8 +133,7 @@ impl PluginManager {
                 Ok(_) => error = Some(PluginError::invalid("插件文件与索引身份不一致")),
                 Err(e) => error = Some(e),
             }
-            let mut installed =
-                Self::installed(root.join(&indexed.id), entry, strict, cooldown.clone())?;
+            let mut installed = Self::installed(dir, entry, strict, cooldown.clone(), health)?;
             installed.error = error;
             plugins.insert(indexed.id, Arc::new(tokio::sync::Mutex::new(installed)));
         }
@@ -133,6 +152,7 @@ impl PluginManager {
             strict,
             cooldown,
             distribution: Default::default(),
+            sync: Default::default(),
             updater,
             playback_gate: Default::default(),
             resolver_preferences,
@@ -187,6 +207,7 @@ impl PluginManager {
         entry: IndexEntry,
         strict: Option<bool>,
         cooldown: Arc<Mutex<HashMap<String, Instant>>>,
+        source_health: source_health::SavedCheck,
     ) -> Result<Installed> {
         std::fs::create_dir_all(&dir)?;
         Ok(Installed {
@@ -203,25 +224,82 @@ impl PluginManager {
             error: None,
             revision: uuid::Uuid::new_v4().to_string(),
             retired: false,
+            source_health,
         })
     }
-    async fn save(&self) -> Result<()> {
-        let list = self
-            .plugins
-            .read()
-            .await
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut entries = vec![];
-        for p in list {
-            entries.push(p.lock().await.entry.clone());
+    async fn index_entries(&self) -> BTreeMap<String, IndexEntry> {
+        let plugins = self.plugins.read().await;
+        let mut entries = BTreeMap::new();
+        for (id, plugin) in plugins.iter() {
+            entries.insert(id.clone(), plugin.lock().await.entry.clone());
         }
+        entries
+    }
+    fn save_index(&self, entries: &[&IndexEntry]) -> Result<()> {
         atomic_write(
             &self.root.join("index.json"),
-            &serde_json::to_vec_pretty(&entries)
+            &serde_json::to_vec_pretty(entries)
                 .map_err(|_| PluginError::internal("无法保存插件索引"))?,
         )
+    }
+    async fn save(&self) -> Result<()> {
+        self.save_index(&self.index_entries().await.values().collect::<Vec<_>>())
+    }
+    async fn commit_entries(&self, entries: BTreeMap<String, IndexEntry>) -> Result<()> {
+        self.commit_entries_with(entries, |index| {
+            if index.is_empty() {
+                Ok(())
+            } else {
+                self.save_index(index)
+            }
+        })
+        .await
+    }
+    // Callers hold mutation while staging entry configurations and committing them together.
+    async fn commit_entries_with(
+        &self,
+        mut entries: BTreeMap<String, IndexEntry>,
+        persist: impl FnOnce(&[&IndexEntry]) -> Result<()>,
+    ) -> Result<()> {
+        if entries.is_empty() {
+            return persist(&[]);
+        }
+        let plugins = self.plugins.read().await;
+        let mut staged = Vec::with_capacity(plugins.len());
+        for (id, plugin) in plugins.iter() {
+            let plugin = plugin.lock().await;
+            let next = entries.remove(id).map(|configuration| IndexEntry {
+                enabled: configuration.enabled,
+                group_disabled: configuration.group_disabled,
+                settings: configuration.settings,
+                ..plugin.entry.clone()
+            });
+            staged.push((plugin, next));
+        }
+        let index: Vec<_> = staged
+            .iter()
+            .map(|(plugin, next)| next.as_ref().unwrap_or(&plugin.entry))
+            .collect();
+        persist(&index)?;
+        for (mut plugin, next) in staged {
+            if let Some(next) = next {
+                let enable_changed = plugin.entry.effective_enabled() != next.effective_enabled();
+                let settings_changed = Self::settings(&plugin.entry) != Self::settings(&next);
+                if enable_changed || settings_changed {
+                    self.sessions.release_plugin(&next.meta.id);
+                    if let Some(worker) = plugin.worker.take() {
+                        worker.stop();
+                    }
+                    plugin.error = None;
+                }
+                // Keep a staged update usable when the plugin is paused before installation.
+                if settings_changed {
+                    plugin.revision = uuid::Uuid::new_v4().to_string();
+                }
+                plugin.entry = next;
+            }
+        }
+        Ok(())
     }
     async fn get(&self, id: &str) -> Result<Arc<tokio::sync::Mutex<Installed>>> {
         self.plugins
@@ -293,7 +371,7 @@ impl PluginManager {
         if p.retired {
             return Err(PluginError::cancelled());
         }
-        if !p.entry.enabled {
+        if !p.entry.effective_enabled() {
             return Err(PluginError::new("UNSUPPORTED", "插件已停用"));
         }
         if !full {
@@ -319,6 +397,31 @@ impl PluginManager {
             w.stop();
         }
         let source = std::fs::read_to_string(self.root.join(&p.entry.meta.id).join("plugin.js"))?;
+        let tvbox = p
+            .entry
+            .origin
+            .as_ref()
+            .and_then(|origin| crate::tvbox::Origin::from_kind(&origin.kind));
+        let source = if tvbox.is_some() {
+            // Persisted TVBox sources carry site data and a copy of the adapter at import time.
+            let meta = &p.entry.meta;
+            crate::tvbox::Site::from_code(&source)?.code(&meta.id, &meta.name, &meta.version)
+        } else if p
+            .entry
+            .origin
+            .as_ref()
+            .is_some_and(|origin| origin.kind == crate::kazumi::KIND)
+        {
+            let meta = &p.entry.meta;
+            crate::kazumi::code(
+                &crate::kazumi::from_code(&source)?,
+                &meta.id,
+                &meta.name,
+                &meta.version,
+            )
+        } else {
+            source
+        };
         let spawn = |endpoint: Value| {
             Worker::spawn(
                 source.clone(),
@@ -330,6 +433,7 @@ impl PluginManager {
                 p.logs.clone(),
                 self.media_capabilities.lock().unwrap().clone(),
                 self.web_login.clone(),
+                tvbox,
             )
         };
         let mut w = spawn(p.entry.endpoint.clone()).await?;
@@ -368,6 +472,32 @@ impl PluginManager {
         p.entry.usable = true;
         Ok(w)
     }
+    async fn initialize_if_needed(&self, p: &mut Installed) {
+        if p.entry.effective_enabled() && p.worker.is_none() && p.error.is_none() {
+            if let Err(error) = self.initialize(p, true).await {
+                p.error = Some(error);
+            }
+        }
+    }
+    async fn initialize_configured(
+        &self,
+        plugin: Arc<tokio::sync::Mutex<Installed>>,
+    ) -> Result<PluginInfo> {
+        let (info, index_changed) = {
+            let mut p = plugin.lock().await;
+            let was_usable = p.entry.usable;
+            let endpoint = p.entry.endpoint.clone();
+            self.initialize_if_needed(&mut p).await;
+            (
+                Self::info(&p),
+                was_usable != p.entry.usable || endpoint != p.entry.endpoint,
+            )
+        };
+        if index_changed {
+            self.save().await?;
+        }
+        Ok(info)
+    }
     fn info(p: &Installed) -> PluginInfo {
         let error = p
             .error
@@ -378,7 +508,8 @@ impl PluginManager {
             .as_ref()
             .map(|w| w.methods.clone())
             .unwrap_or_default();
-        let status = if !p.entry.enabled {
+        let enabled = p.entry.effective_enabled();
+        let status = if !enabled {
             "disabled"
         } else if error.as_ref().is_some_and(|e| e.code == "UNSUPPORTED") {
             "incompatible"
@@ -391,7 +522,9 @@ impl PluginManager {
         };
         PluginInfo {
             meta: p.entry.meta.clone(),
-            enabled: p.entry.enabled,
+            enabled,
+            configured_enabled: p.entry.enabled,
+            group_enabled: !p.entry.group_disabled,
             source: p.entry.source.clone(),
             origin: p.entry.origin.clone(),
             can_restore: false,
@@ -400,6 +533,7 @@ impl PluginManager {
             error,
             endpoint: p.entry.endpoint.clone(),
             revision: p.revision.clone(),
+            source_check: p.source_health.current(&p.entry),
         }
     }
     pub async fn list(&self) -> Vec<PluginInfo> {
@@ -413,11 +547,7 @@ impl PluginManager {
         let mut out = vec![];
         for p in all {
             let mut p = p.lock().await;
-            if p.entry.enabled && p.worker.is_none() && p.error.is_none() {
-                if let Err(error) = self.initialize(&mut p, true).await {
-                    p.error = Some(error);
-                }
-            }
+            self.initialize_if_needed(&mut p).await;
             let mut info = Self::info(&p);
             info.can_restore = self
                 .root
@@ -439,11 +569,7 @@ impl PluginManager {
             .collect::<Vec<_>>();
         for plugin in plugins {
             let mut p = plugin.lock().await;
-            if p.entry.enabled && p.worker.is_none() && p.error.is_none() {
-                if let Err(error) = self.initialize(&mut p, true).await {
-                    p.error = Some(error);
-                }
-            }
+            self.initialize_if_needed(&mut p).await;
         }
         let _ = self.save().await;
     }
@@ -557,15 +683,19 @@ impl PluginManager {
         // Keep stale references from reinitializing against a replaced file. Wait for the old
         // thread to finish before reopening storage/cookies, so final writes are visible.
         let old_code = std::fs::read(&file).ok();
-        let entry = IndexEntry {
+        let mut entry = IndexEntry {
             meta: meta.clone(),
             enabled: enabled.unwrap_or(was_enabled),
+            group_disabled: false,
             source,
             origin,
             usable: false,
             settings,
             endpoint,
         };
+        if let Some(group) = entry.group_key() {
+            entry.group_disabled = self.group_disabled(&group).await;
+        }
         let mut old_guard = match &existing {
             Some(old) => Some(old.lock().await),
             None => None,
@@ -575,7 +705,14 @@ impl PluginManager {
                 w.stop_and_wait().await?;
             }
         }
-        let mut p = Self::installed(dir.clone(), entry, self.strict, self.cooldown.clone())?;
+        let health = source_health::SavedCheck::open(&dir, &code);
+        let mut p = Self::installed(
+            dir.clone(),
+            entry,
+            self.strict,
+            self.cooldown.clone(),
+            health,
+        )?;
         if let Some(old) = old_guard.as_ref() {
             p.store = old.store.clone();
         }
@@ -588,11 +725,7 @@ impl PluginManager {
         }
         drop(old_guard);
         self.sessions.release_plugin(&meta.id);
-        if p.entry.enabled {
-            if let Err(e) = self.initialize(&mut p, true).await {
-                p.error = Some(e);
-            }
-        }
+        self.initialize_if_needed(&mut p).await;
         let mut info = Self::info(&p);
         info.can_restore = dir.join("plugin.previous.json").exists();
         self.plugins
@@ -633,24 +766,14 @@ impl PluginManager {
     }
     pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<PluginInfo> {
         let _mutation = self.mutation.lock().await;
-        let p = self.get(id).await?;
-        let info = {
-            let mut p = p.lock().await;
-            p.entry.enabled = enabled;
-            if let Some(w) = p.worker.take() {
-                w.stop();
-            }
-            self.sessions.release_plugin(id);
-            p.error = None;
-            if enabled {
-                if let Err(e) = self.initialize(&mut p, true).await {
-                    p.error = Some(e);
-                }
-            }
-            Self::info(&p)
-        };
-        self.save().await?;
-        Ok(info)
+        let plugin = self.get(id).await?;
+        let mut entry = plugin.lock().await.entry.clone();
+        if entry.enabled != enabled {
+            entry.enabled = enabled;
+            self.commit_entries(BTreeMap::from([(id.to_owned(), entry)]))
+                .await?;
+        }
+        self.initialize_configured(plugin).await
     }
     pub async fn remove(&self, id: &str) -> Result<()> {
         let _mutation = self.mutation.lock().await;
@@ -680,7 +803,8 @@ impl PluginManager {
         params: Transfer,
         request_id: String,
     ) -> Result<Transfer> {
-        self.call_scoped(id, method, params, request_id, false).await
+        self.call_scoped(id, method, params, request_id, false)
+            .await
     }
     pub(crate) async fn call_scoped(
         &self,
@@ -786,28 +910,20 @@ impl PluginManager {
     pub async fn settings_set(&self, id: &str, key: String, value: Value) -> Result<PluginInfo> {
         let _mutation = self.mutation.lock().await;
         let plugin = self.get(id).await?;
-        let info = {
-            let mut p = plugin.lock().await;
-            let s = p
-                .entry
-                .meta
-                .settings
-                .iter()
-                .find(|s| s["key"] == key)
-                .ok_or_else(|| PluginError::invalid("未知设置 key"))?;
-            model::validate_setting(s, &value)?;
-            p.entry.settings.insert(key, value);
-            self.sessions.release_plugin(id);
-            if let Some(w) = p.worker.take() {
-                w.stop();
-            }
-            if let Err(e) = self.initialize(&mut p, true).await {
-                p.error = Some(e);
-            }
-            Self::info(&p)
-        };
-        self.save().await?;
-        Ok(info)
+        let mut entry = plugin.lock().await.entry.clone();
+        let setting = entry
+            .meta
+            .settings
+            .iter()
+            .find(|s| s["key"] == key)
+            .ok_or_else(|| PluginError::invalid("未知设置 key"))?;
+        model::validate_setting(setting, &value)?;
+        if entry.settings.get(&key) != Some(&value) {
+            entry.settings.insert(key, value);
+            self.commit_entries(BTreeMap::from([(id.to_owned(), entry)]))
+                .await?;
+        }
+        self.initialize_configured(plugin).await
     }
     pub async fn endpoint_set(&self, id: &str, endpoint_id: &str) -> Result<PluginInfo> {
         let entries = self
@@ -827,6 +943,9 @@ impl PluginManager {
         let plugin = self.get(id).await?;
         let info = {
             let mut p = plugin.lock().await;
+            if !p.entry.effective_enabled() {
+                return Err(PluginError::cancelled());
+            }
             p.entry.endpoint = selected;
             p.revision = uuid::Uuid::new_v4().to_string();
             self.sessions.release_plugin(id);
@@ -844,10 +963,29 @@ impl PluginManager {
     pub(crate) async fn network(&self, id: &str) -> Result<Arc<Network>> {
         let p = self.get(id).await?;
         let p = p.lock().await;
-        if !p.entry.enabled {
+        if !p.entry.effective_enabled() {
             return Err(PluginError::new("UNSUPPORTED", "插件已停用"));
         }
         Ok(p.network.clone())
+    }
+    pub(crate) async fn with_asset_provider(
+        &self,
+        id: &str,
+        register: impl FnOnce(&Meta, Arc<Network>, String) -> Result<Value>,
+    ) -> Result<Value> {
+        let plugin = self.get(id).await?;
+        let plugin = plugin.lock().await;
+        if plugin.retired {
+            return Err(PluginError::cancelled());
+        }
+        if !plugin.entry.effective_enabled() {
+            return Err(PluginError::new("UNSUPPORTED", "插件已停用"));
+        }
+        register(
+            &plugin.entry.meta,
+            plugin.network.clone(),
+            plugin.revision.clone(),
+        )
     }
     pub async fn meta(&self, id: &str) -> Result<Meta> {
         Ok(self.get(id).await?.lock().await.entry.meta.clone())
@@ -855,7 +993,7 @@ impl PluginManager {
     pub(crate) async fn revision(&self, id: &str) -> Result<String> {
         let p = self.get(id).await?;
         let p = p.lock().await;
-        if !p.entry.enabled {
+        if !p.entry.effective_enabled() {
             return Err(PluginError::cancelled());
         }
         Ok(p.revision.clone())

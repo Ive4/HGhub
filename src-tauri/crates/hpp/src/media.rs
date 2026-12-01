@@ -294,49 +294,44 @@ impl PluginManager {
             return Err(PluginError::invalid("图片批次过大"));
         }
         let base = MediaSessions::start(self).await?;
-        let meta = self.meta(plugin_id).await?;
-        let providers = BTreeMap::from([(
-            plugin_id.into(),
-            (
-                self.network(plugin_id).await?,
-                self.revision(plugin_id).await?,
-            ),
-        )]);
-        let session = Arc::new(Session {
-            version: 0,
-            refresh_input: None,
-            prepared: Mutex::new(None),
-            playback: AtomicBool::new(false),
-            providers,
-            cancel: CancellationToken::new(),
-            resources: Mutex::new(vec![]),
-            expires_at: None,
-            cache: Default::default(),
-        });
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut urls = vec![];
-        for asset in assets {
-            let asset = crate::model::resource(asset, meta.allow_insecure_http)?;
-            let mut asset = if let Some(url) = asset.as_str() {
-                json!({"url":url})
-            } else {
-                asset
-            };
-            asset["transforms"] = json!({"image":asset["transform"]});
-            let index = session.register(resource(
-                plugin_id,
-                &asset,
-                effective_headers(&meta, &asset["headers"])?,
-                "image",
-            )?)?;
-            urls.push(format!("{base}/hpp/{id}/{index}"));
-        }
-        let mut all = self.sessions.sessions.lock().unwrap();
-        if all.len() >= 64 {
-            return Err(PluginError::new("RATE_LIMITED", "媒体会话数量超限"));
-        }
-        all.insert(id.clone(), session);
-        Ok(json!({"sessionId":id,"urls":urls}))
+        self.with_asset_provider(plugin_id, |meta, network, revision| {
+            let session = Arc::new(Session {
+                version: 0,
+                refresh_input: None,
+                prepared: Mutex::new(None),
+                playback: AtomicBool::new(false),
+                providers: BTreeMap::from([(plugin_id.into(), (network, revision))]),
+                cancel: CancellationToken::new(),
+                resources: Mutex::new(vec![]),
+                expires_at: None,
+                cache: Default::default(),
+            });
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut urls = vec![];
+            for asset in assets {
+                let asset = crate::model::resource(asset, meta.allow_insecure_http)?;
+                let mut asset = if let Some(url) = asset.as_str() {
+                    json!({"url":url})
+                } else {
+                    asset
+                };
+                asset["transforms"] = json!({"image":asset["transform"]});
+                let index = session.register(resource(
+                    plugin_id,
+                    &asset,
+                    effective_headers(meta, &asset["headers"])?,
+                    "image",
+                )?)?;
+                urls.push(format!("{base}/hpp/{id}/{index}"));
+            }
+            let mut all = self.sessions.sessions.lock().unwrap();
+            if all.len() >= 64 {
+                return Err(PluginError::new("RATE_LIMITED", "媒体会话数量超限"));
+            }
+            all.insert(id.clone(), session);
+            Ok(json!({"sessionId":id,"urls":urls}))
+        })
+        .await
     }
     pub async fn prepare_media(
         self: &Arc<Self>,

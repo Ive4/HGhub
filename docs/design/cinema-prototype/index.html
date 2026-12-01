@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0c1416">
+  <title>HGhub · 影院原型</title>
+  <script>
+    if (new URLSearchParams(location.search).get("material") === "glass") {
+      document.documentElement.dataset.material = "glass";
+    }
+  </script>
+  <link rel="icon" href="assets/logo.svg">
+  <link rel="stylesheet" href="cinema.css">
+</head>
+<body>
+  <header class="topbar">
+    <nav aria-label="主导航" id="nav"></nav>
+  </header>
+  <main id="screen" tabindex="-1"></main>
+  <dialog aria-labelledby="panel-title"><div class="panel-head"><h2 id="panel-title"></h2><button id="close" aria-label="关闭">×</button></div><div id="panel"></div></dialog>
+  <script src="cinema.js"></script>
+</body>
+</html>

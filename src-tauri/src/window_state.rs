@@ -65,7 +65,7 @@ pub fn restore(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let available = area.size.to_logical::<f64>(scale);
         let (width, height) = match saved {
             Some(geometry) => (geometry.width, geometry.height),
-            None => (available.width / 2.0, available.height / 2.0),
+            None => (available.width * 2.0 / 3.0, available.height * 2.0 / 3.0),
         };
         let config = app
             .config()

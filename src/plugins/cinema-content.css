@@ -18,7 +18,7 @@
 
 .hpp-page.cinema-content-page {
   --cinema-gutter: clamp(16px, 3.2vw, 48px);
-  background: radial-gradient(ellipse at 72% 0, var(--p-s3), transparent 62%), var(--p-bg);
+  background: var(--hg-page-canvas, var(--p-bg));
   color: var(--p-on);
 }
 
@@ -211,18 +211,18 @@
 }
 
 .legacy-home.cinema-feed {
-  background: radial-gradient(ellipse at 50% 0, #242424, #090909 74%);
+  background: var(--hg-page-canvas, var(--p-bg));
 }
 .cinema-feed-empty {
   display: grid;
   align-content: start;
   min-height: 100%;
   padding: max(14px, var(--sat, 0px)) clamp(16px, 3.2vw, 48px);
-  color: #fafafa;
+  color: var(--p-on);
 }
 .cinema-feed-empty > div { width: min(100%, 480px); margin: 20vh auto 0; text-align: center; }
 .cinema-feed-empty h1 { margin-bottom: 10px; font-size: clamp(20px, 3vw, 32px); overflow-wrap: anywhere; }
-.cinema-feed-empty p { color: #d4d4d4; }
+.cinema-feed-empty p { color: var(--p-mut); }
 .cinema-feed-empty button,
 .cinema-feed .hpp-home-errors button {
   justify-self: start;

@@ -24,19 +24,18 @@ export default function CategorySourcePicker({ plugins, selectedId, unavailableC
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [groupKey, setGroupKey] = useState<string | null>(null);
+  const [groupKey, setGroupKey] = useState("");
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const overview = useRef<HTMLDialogElement>(null);
   const overviewList = useRef<HTMLDivElement>(null);
   const filtersId = useId();
   const overviewId = useId();
-  const overviewOpen = groupKey !== null;
   const term = query.trim().toLocaleLowerCase();
   const items = useMemo(() => plugins
     .filter(plugin => !term || plugin.meta.name.toLocaleLowerCase().includes(term))
     .map(sourceItem), [plugins, term]);
   const groups = useMemo(() => {
-    if (!overviewOpen) return [];
     const listed = groupPlugins(plugins).filter(group => group.address);
     const standalone = plugins.filter(plugin => !plugin.origin?.manifest);
     return [
@@ -44,16 +43,21 @@ export default function CategorySourcePicker({ plugins, selectedId, unavailableC
       ...listed,
       ...(standalone.length ? [{ key: "standalone", name: "单独导入", plugins: standalone }] : []),
     ];
-  }, [plugins, overviewOpen]);
+  }, [plugins]);
   const activeGroup = groups.find(group => group.key === groupKey) ?? groups[0];
 
   useLayoutEffect(() => {
     if (!overviewOpen) return;
     const dialog = overview.current!;
     dialog.showModal();
-    const unregister = registerBackHandler(() => { setGroupKey(null); return true; });
+    const unregister = registerBackHandler(() => { closeOverview(); return true; });
     return () => { unregister(); dialog.close(); };
   }, [overviewOpen]);
+
+  function closeOverview(animate = false) {
+    overview.current!.toggleAttribute("data-motion", animate);
+    setOverviewOpen(false);
+  }
 
   function close() {
     setOpen(false);
@@ -75,7 +79,11 @@ export default function CategorySourcePicker({ plugins, selectedId, unavailableC
   }}>
     <button type="button" aria-label="展开全部片源" title="展开全部片源" disabled={!plugins.length}
       aria-haspopup="dialog" aria-expanded={overviewOpen} aria-controls={overviewId}
-      className="source-strip-control category-source-expand" onClick={() => setGroupKey("")}>
+      className="source-strip-control category-source-expand" onClick={event => {
+        overview.current!.toggleAttribute("data-motion", event.detail > 0);
+        setGroupKey("");
+        setOverviewOpen(true);
+      }}>
       <IGrid size={18}/>
     </button>
     <button type="button" ref={trigger} aria-label="找片源" title="找片源" aria-expanded={open} aria-controls={filtersId}
@@ -99,16 +107,16 @@ export default function CategorySourcePicker({ plugins, selectedId, unavailableC
       </>}
     </div>
     <SourceStrip items={items} selectedId={selectedId} label="分类片源" filter={term} onSelect={select}/>
-    {overviewOpen && <dialog ref={overview} id={overviewId} className="category-source-overview"
+    <dialog ref={overview} id={overviewId} className="category-source-overview"
       aria-labelledby={overviewId + "-title"}
-      onCancel={event => { event.preventDefault(); setGroupKey(null); }}
-      onClick={event => { if (event.target === event.currentTarget) setGroupKey(null); }}>
+      onCancel={event => { event.preventDefault(); closeOverview(); }}
+      onClick={event => { if (event.target === event.currentTarget) closeOverview(event.detail > 0); }}>
       <div className="category-overview-frame">
         <header className="category-overview-header">
           <h2 id={overviewId + "-title"}>全部片源</h2>
           <span aria-live="polite">{activeGroup.plugins.length} 个</span>
           <button type="button" aria-label="关闭全部片源" className="source-strip-control"
-            onClick={() => setGroupKey(null)}><IClose size={18}/></button>
+            onClick={event => closeOverview(event.detail > 0)}><IClose size={18}/></button>
         </header>
         <div className="category-overview-body">
           <nav className="category-overview-groups" aria-label="片源分组">
@@ -123,7 +131,7 @@ export default function CategorySourcePicker({ plugins, selectedId, unavailableC
               {activeGroup.plugins.map(plugin => {
                 const { id, label, glyph, detail } = sourceItem(plugin);
                 return <button type="button" className="category-overview-choice" key={id} title={label}
-                  aria-pressed={id === selectedId} onClick={() => { setGroupKey(null); select(id, "direct"); }}>
+                  aria-pressed={id === selectedId} onClick={event => { closeOverview(event.detail > 0); select(id, "direct"); }}>
                   {glyph && <span className="source-strip-glyph" aria-hidden="true">{glyph}</span>}
                   <span className="source-strip-name">{label}</span>
                   {detail && <span className="source-strip-detail">{detail}</span>}
@@ -133,6 +141,6 @@ export default function CategorySourcePicker({ plugins, selectedId, unavailableC
           </div>
         </div>
       </div>
-    </dialog>}
+    </dialog>
   </div>;
 }

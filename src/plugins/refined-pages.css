@@ -753,6 +753,30 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
   background:var(--p-s1);color:var(--p-on);box-shadow:var(--p-shadow)
 }
 .category-source-overview::backdrop {background:#0006}
+@supports (overlay: auto) and (transition-behavior: allow-discrete) {
+  @media (prefers-reduced-motion: no-preference) {
+    .category-source-overview[data-motion] {
+      --overview-motion: 250ms cubic-bezier(.23, 1, .32, 1);
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity var(--overview-motion), transform var(--overview-motion),
+        display 250ms allow-discrete, overlay 250ms allow-discrete;
+    }
+    .category-source-overview[data-motion][open] { opacity: 1; transform: none; }
+    .category-source-overview[data-motion]::backdrop {
+      opacity: 0;
+      transition: opacity 250ms cubic-bezier(.23, 1, .32, 1),
+        display 250ms allow-discrete, overlay 250ms allow-discrete;
+    }
+    .category-source-overview[data-motion][open]::backdrop { opacity: 1; }
+    .category-source-overview:not([open]),
+    .category-source-overview:not([open])::backdrop { pointer-events: none; }
+    @starting-style {
+      .category-source-overview[data-motion][open] { opacity: 0; transform: translateY(8px); }
+      .category-source-overview[data-motion][open]::backdrop { opacity: 0; }
+    }
+  }
+}
 .category-overview-frame {height:100%;display:grid;grid-template-rows:auto minmax(0,1fr)}
 .category-overview-header {
   display:flex;align-items:center;gap:10px;padding:10px 12px 10px 16px;border-bottom:1px solid var(--surface-border)

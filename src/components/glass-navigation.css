@@ -14,6 +14,9 @@
   background: radial-gradient(ellipse at 50% 0%, var(--p-s3), transparent 64%), var(--p-bg);
 }
 
+.win-root[data-shared-canvas] { --hg-page-canvas: var(--p-canvas); }
+.win-root[data-shared-canvas] > .hg-titlebar { background: var(--hg-page-canvas); }
+
 .win-root .hg-titlebar-overlay {
   position: absolute;
   inset: 0 0 auto;
@@ -99,6 +102,10 @@
 @media (hover: hover) {
   .hg-main-nav button:not([aria-current]):hover { background: var(--nav-hover); }
 }
+@media (prefers-reduced-motion: no-preference) {
+  .hg-main-nav button { transition: transform 160ms cubic-bezier(.23, 1, .32, 1); }
+  .hg-main-nav button:active:not(:focus-visible) { transform: scale(.97); }
+}
 .hg-main-nav button:focus-visible {
   outline: 2px solid var(--nav-ink);
   outline-offset: 2px;
@@ -116,7 +123,7 @@
   height: clamp(22px, 1.9vw, 30px);
 }
 @media (min-width: 900px) {
-  .hg-titlebar:not(.hg-titlebar-overlay) .hg-desktop-nav { transform: translateY(11px); }
+  .hg-titlebar .hg-desktop-nav { transform: translateY(11px); }
 }
 
 .hg-main-nav.hg-tabbar {

@@ -3,7 +3,7 @@
   --discovery-glass: linear-gradient(145deg, #ffffff0e, transparent 65%), var(--discovery-surface);
   --discovery-selected: linear-gradient(155deg, #fafafa, #dcdcdc);
   --discovery-selected-text: #161616;
-  background: radial-gradient(ellipse at 76% 0%, var(--p-s2), transparent 65%), var(--p-bg);
+  background: var(--hg-page-canvas, var(--p-bg));
 }
 
 @supports (color: color-mix(in srgb, red, blue)) {
@@ -20,6 +20,27 @@
   font-size: clamp(28px, 3vw, 42px);
   font-weight: 650;
   line-height: 1.15;
+}
+
+.discovery-page.refined-page.hpp-category-page > header {
+  min-height: 0;
+  padding-block: calc(var(--sat, 0px) + 14px) 8px !important;
+}
+.discovery-page.hpp-category-page .category-source-picker { padding-bottom: 4px; }
+.discovery-page.hpp-category-page > .hpp-scroll > .hpp-content { padding-top: 8px; }
+.discovery-page.hpp-category-page .category-source-picker :where(.source-strip-tabs > button, .source-strip-arrow, .category-source-expand, .category-source-find) {
+  background: var(--p-s2);
+}
+.discovery-page.hpp-category-page .category-source-picker .source-strip-tabs > button[aria-pressed="false"]:hover {
+  background: var(--p-s3);
+}
+.discovery-page.hpp-category-page .source-strip-tabs > button[aria-pressed="true"] {
+  background: var(--discovery-selected);
+  color: var(--discovery-selected-text);
+}
+.discovery-page.hpp-category-page .category-source-picker .source-strip-glyph {
+  background: var(--p-s4);
+  color: var(--p-on);
 }
 
 .discovery-page.refined-search .refined-search-console,

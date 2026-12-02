@@ -3,7 +3,7 @@
   --management-control: rgb(255 255 255 / 7%);
   --management-rim: inset 0 1px 0 #ffffff14;
   --management-gutter: clamp(20px, 3vw, 48px);
-  background: radial-gradient(ellipse at 68% 0, #272727, transparent 72%), var(--p-bg);
+  background: var(--hg-page-canvas, radial-gradient(ellipse at 68% 0, #272727, transparent 72%), var(--p-bg));
   color: var(--p-on);
 }
 
@@ -11,7 +11,7 @@
   --management-glass: linear-gradient(145deg, #fff, transparent 65%), rgb(255 255 255 / 76%);
   --management-control: rgb(15 15 15 / 5%);
   --management-rim: inset 0 1px 0 #fff;
-  background: radial-gradient(ellipse at 68% 0, #fff, transparent 72%), var(--p-bg);
+  background: var(--hg-page-canvas, radial-gradient(ellipse at 68% 0, #fff, transparent 72%), var(--p-bg));
 }
 
 .cinema-management .cinema-management-header { flex: none; display: flex; align-items: center; }

@@ -594,6 +594,18 @@
 .refined-mobile.hpp-plugins-page .plugin-reorder-handle {flex-basis:44px;width:44px;margin-right:0}
 
 .settings-select {background:var(--p-s3);color:var(--p-on);border-radius:var(--r-sm);padding:7px 10px;font-size:13px}
+.settings-motion-preview {display:grid;gap:8px;margin:0 14px 12px;font-size:12px}
+.settings-motion-preview > p {color:var(--p-mut)}
+.settings-motion-actions,.settings-motion-actions > div {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.settings-motion-actions {justify-content:space-between}
+.settings-motion-actions > button,.settings-motion-actions > div > button {min-height:36px;padding:5px 9px;border-radius:var(--r-sm);background:var(--p-s3);color:var(--p-on)}
+.settings-motion-actions > div > button[aria-pressed="true"] {background:var(--p-primary);color:var(--p-on-primary)}
+.settings-motion-stage {display:grid;overflow:hidden;padding:4px;border:1px solid var(--surface-border);border-radius:var(--r-sm);background:var(--p-bg)}
+.settings-motion-stage > section {padding:8px 10px;border:1px solid var(--surface-border);border-radius:var(--r-sm);background:var(--p-s1)}
+.settings-motion-stage > section[data-effect="dialog"] {width:min(100%, 250px);justify-self:center;background:var(--p-s3)}
+.settings-motion-stage h3 {font-size:13px;font-weight:650}
+.settings-motion-stage ul {margin-top:5px}
+.settings-motion-stage li {padding:3px 0;border-top:1px solid var(--surface-border)}
 .hpp-media-card>.hpp-poster {width:100%}
 [data-card-columns] .hpp-category-page .hpp-cards,
 [data-card-columns] .hpp-category-page .hpp-preview-strip {max-width:calc(var(--hg-card-cols) * 220px + (var(--hg-card-cols) - 1) * 14px);gap:22px 14px}
@@ -606,16 +618,17 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
 .source-type-label {display:inline-block;flex:none;padding:1px 5px;border:1px solid var(--surface-border);border-radius:var(--r-sm);background:var(--p-s2);color:var(--p-on);font-size:11px;font-weight:600;line-height:1.4;vertical-align:middle;white-space:nowrap}
 .source-type-label[data-type="TVBox"] {color:var(--p-primary)}
 .source-check-label {flex:none;font-size:12px;white-space:nowrap}
-.source-check-label[data-state="available"] {color:#9bd8b1}
+.source-check-label[data-state="available"],.source-check-label[data-state="enabled"] {color:#9bd8b1}
 .source-check-label[data-state="review"] {color:#f4cc8c}
-.source-check-label[data-state="unavailable"] {color:#ffb3ad}
+.source-check-label[data-state="unavailable"],.source-check-label[data-state="invalid"] {color:#ffb3ad}
+.source-check-label[data-state="disabled"] {color:var(--p-mut)}
 .source-check-label[data-state="running"] {color:var(--p-primary)}
-.theme-light .source-check-label[data-state="available"] {color:#176542}
+.theme-light .source-check-label[data-state="available"],.theme-light .source-check-label[data-state="enabled"] {color:#176542}
 .theme-light .source-check-label[data-state="review"] {color:#785219}
-.theme-light .source-check-label[data-state="unavailable"] {color:#a43037}
+.theme-light .source-check-label[data-state="unavailable"],.theme-light .source-check-label[data-state="invalid"] {color:#a43037}
 .source-scan,.source-check-detail,.source-address {display:flex;align-items:center;gap:8px}
 .source-management-tools .refined-plugin-filter {display:block;width:100%}
-.source-scan {margin-bottom:6px}
+.source-scan {margin-bottom:6px;flex-wrap:wrap}
 .source-scan .primary,.source-scan .plugin-sync-trigger {min-height:36px;padding:0 12px}
 .source-scan .plugin-sync-trigger {margin-left:auto;flex:none}
 .source-scan .plugin-sync-trigger[aria-expanded="true"] {color:var(--p-primary);background:var(--p-tint)}
@@ -745,8 +758,6 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
 .category-source-filters {grid-area:filters;display:flex;align-items:center;flex-wrap:wrap;margin:0 0 8px}
 .category-source-filters[hidden] {display:none}
 .refined-page .category-source-filters input[type="search"] {flex:1 1 140px;min-width:0;min-height:38px;padding:0 10px;border-radius:var(--r-sm)}
-.category-show-unavailable {display:flex;align-items:center;gap:6px;min-height:38px;margin-left:10px;color:var(--p-mut);font-size:13px;cursor:pointer}
-.category-show-unavailable input {accent-color:var(--p-primary)}
 .category-source-overview {
   position:fixed;inset:0;margin:auto;width:92%;height:82%;max-width:none;max-height:none;
   padding:0;overflow:hidden;border:1px solid var(--surface-border);border-radius:12px;
@@ -756,23 +767,23 @@ html[data-legacy-flex-gap] [data-card-columns] .hpp-category-page .hpp-preview-s
 @supports (overlay: auto) and (transition-behavior: allow-discrete) {
   @media (prefers-reduced-motion: no-preference) {
     .category-source-overview[data-motion] {
-      --overview-motion: 250ms cubic-bezier(.23, 1, .32, 1);
+      --overview-motion: var(--hg-dialog-enter) cubic-bezier(.23, 1, .32, 1);
       opacity: 0;
-      transform: translateY(8px);
+      transform: var(--hg-dialog-transform);
       transition: opacity var(--overview-motion), transform var(--overview-motion),
-        display 250ms allow-discrete, overlay 250ms allow-discrete;
+        display var(--hg-dialog-enter) allow-discrete, overlay var(--hg-dialog-enter) allow-discrete;
     }
     .category-source-overview[data-motion][open] { opacity: 1; transform: none; }
     .category-source-overview[data-motion]::backdrop {
       opacity: 0;
-      transition: opacity 250ms cubic-bezier(.23, 1, .32, 1),
-        display 250ms allow-discrete, overlay 250ms allow-discrete;
+      transition: opacity var(--hg-dialog-enter) cubic-bezier(.23, 1, .32, 1),
+        display var(--hg-dialog-enter) allow-discrete, overlay var(--hg-dialog-enter) allow-discrete;
     }
     .category-source-overview[data-motion][open]::backdrop { opacity: 1; }
     .category-source-overview:not([open]),
     .category-source-overview:not([open])::backdrop { pointer-events: none; }
     @starting-style {
-      .category-source-overview[data-motion][open] { opacity: 0; transform: translateY(8px); }
+      .category-source-overview[data-motion][open] { opacity: var(--hg-dialog-opacity); transform: var(--hg-dialog-transform); }
       .category-source-overview[data-motion][open]::backdrop { opacity: 0; }
     }
   }

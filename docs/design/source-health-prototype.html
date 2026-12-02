@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HGhub · 片源检测原型</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --canvas: #101011;
+      --panel: #19191b;
+      --border: #343437;
+      --text: #f2f1ee;
+      --muted: #aeaeae;
+      --good: #a5d6b8;
+      --review: #ebcd91;
+      --failed: #f2aca1;
+      font: 14px/1.55 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+      background: var(--canvas);
+      color: var(--text);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    button, input, select { font: inherit; }
+    button, select {
+      min-height: 38px; padding: 6px 13px; border-radius: 9px; border: 1px solid var(--border);
+      color: var(--text); background: #222225; cursor: pointer;
+    }
+    button:hover:not(:disabled), select:hover { border-color: #737373; }
+    button:disabled { opacity: .48; cursor: default; }
+    :focus-visible { outline: 2px solid #e5d9bf; outline-offset: 3px; }
+    input[type=checkbox] { width: 18px; height: 18px; accent-color: #e8e4db; cursor: pointer; margin: 0; }
+    h1, h2, p, ol, ul { margin: 0; }
+    h1 { font-size: clamp(27px, 5vw, 38px); line-height: 1.2; font-weight: 680; }
+    h2 { font-size: 17px; line-height: 1.4; }
+    small { font-size: 12px; }
+    .muted { color: var(--muted); }
+    .primary { background: #eeece6; color: #151515; font-weight: 700; border-color: #eeece6; }
+    .shell { max-width: 1220px; padding: 0 clamp(16px, 4vw, 48px) 40px; margin: auto; }
+    .masthead { display: flex; align-items: center; gap: 14px; padding: 22px 0; border-bottom: 1px solid var(--border); }
+    .wordmark { font-size: 17px; font-weight: 750; letter-spacing: -.035em; }
+    .breadcrumb { color: var(--muted); border-left: 1px solid var(--border); padding-left: 14px; }
+    .prototype { margin-left: auto; color: var(--muted); font-size: 12px; }
+    .intro { display: flex; justify-content: space-between; align-items: flex-end; gap: 18px; flex-wrap: wrap; padding: 28px 0 22px; }
+    .intro p { margin-top: 8px; }
+    .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .actions label { display: flex; align-items: center; gap: 8px; }
+    .summary {
+      padding: 15px 17px; margin-bottom: 16px; border-radius: 13px; border: 1px solid var(--border); background: var(--panel);
+    }
+    .summary-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .summary p + p { margin-top: 5px; }
+    .summary strong { font-variant-numeric: tabular-nums; }
+    progress { width: 100%; height: 5px; margin: 10px 0 3px; accent-color: #e8e4db; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+    .panel { min-width: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--panel); overflow: hidden; }
+    .filters { display: flex; flex-wrap: wrap; gap: 5px; padding: 10px 10px 9px; border-bottom: 1px solid var(--border); }
+    .filters button { padding: 4px 9px; min-height: 34px; border-color: transparent; background: transparent; color: var(--muted); }
+    .filters button[aria-pressed=true] { background: #323234; color: var(--text); border-color: #4c4c4c; }
+    .filters b { margin-left: 4px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .list { padding: 0; list-style: none; }
+    .row { min-width: 0; display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: center; gap: 10px; padding: 2px 12px; }
+    .row + .row { border-top: 1px solid #2c2c2e; }
+    .row.current { background: #252527; }
+    .row button {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px;
+      text-align: left; padding: 10px 2px; min-height: 60px; background: transparent; border: 0;
+    }
+    .row button strong, .row small { display: block; }
+    .row button strong { font-size: 15px; }
+    .row small { margin-top: 1px; overflow-wrap: anywhere; }
+    [data-tone=pass], [data-tone=enabled] { color: var(--good); }
+    [data-tone=review] { color: var(--review); }
+    [data-tone=fail], [data-tone=invalid] { color: var(--failed); }
+    [data-tone=disabled], [data-tone=pending] { color: var(--muted); }
+    .state { font-size: 12px; white-space: nowrap; }
+    .empty { padding: 22px 14px; }
+    .selection {
+      display: flex; justify-content: space-between; align-items: center; gap: 9px; flex-wrap: wrap;
+      padding: 11px 12px; border-top: 1px solid var(--border); background: #202022;
+    }
+    .selection:empty { display: none; }
+    .detail { padding: 16px; }
+    .detail-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .detail h2 + p { margin-top: 3px; }
+    .reason { margin-top: 14px; }
+    .evidence { list-style: none; padding: 0; margin: 14px 0; border-block: 1px solid var(--border); }
+    .evidence li { padding: 9px 0; }
+    .evidence li + li { border-top: 1px solid #2c2c2e; }
+    .evidence strong { margin-right: 8px; font-size: 13px; }
+    .evidence small { display: block; margin-top: 2px; overflow-wrap: anywhere; }
+    .detail .actions { margin-top: 15px; }
+    .usage { padding: 13px 16px; border-top: 1px solid var(--border); }
+    .usage strong { display: block; font-size: 13px; }
+    .usage small { display: block; margin-top: 3px; }
+    .usage .filters { padding: 6px 0; border: 0; }
+    .demo { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 12px; }
+    .demo summary { cursor: pointer; color: var(--muted); width: fit-content; min-height: 32px; }
+    .demo .actions { margin-top: 8px; }
+    dialog {
+      width: min(450px, calc(100% - 28px)); max-height: calc(100% - 28px); padding: 22px;
+      border: 1px solid #555; border-radius: 14px; background: #202022; color: var(--text);
+    }
+    dialog::backdrop { background: #000a; }
+    dialog p, dialog ul { margin-top: 10px; }
+    dialog input { display: block; width: 100%; padding: 8px; margin-top: 10px; background: #131314; color: var(--text); border: 1px solid #656565; border-radius: 6px; }
+    dialog .actions { justify-content: flex-end; margin-top: 20px; }
+    @media (max-width: 740px) {
+      .layout { grid-template-columns: 1fr; }
+      .masthead { padding-block: 16px; }
+      .intro { padding-block: 22px 16px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="masthead">
+      <span class="wordmark">HGhub</span>
+      <span class="breadcrumb">插件中心</span>
+      <span class="prototype">交互原型 · 演示数据</span>
+    </header>
+    <section class="intro" aria-labelledby="page-title">
+      <div>
+        <h1 id="page-title">片源检测</h1>
+        <p class="muted">抽查播放链路，将确认失效的片源标记为无效。</p>
+      </div>
+      <div class="actions">
+        <label class="muted">检测范围
+          <select id="scope"><option value="all">所有启用片源</option><option value="订阅片库">订阅片库</option><option value="自选片源">自选片源</option></select>
+        </label>
+        <button id="scan" class="primary">重新检测</button>
+      </div>
+    </section>
+    <section id="summary" class="summary" aria-label="检测进度"></section>
+    <div class="layout">
+      <section class="panel" aria-label="片源检测结果">
+        <nav id="filters" class="filters" aria-label="按片源状态筛选"></nav>
+        <ul id="results" class="list"></ul>
+        <div id="selection" class="selection"></div>
+      </section>
+      <aside class="panel" aria-label="检测证据">
+        <div id="detail" class="detail"></div>
+        <div id="usage" class="usage"></div>
+      </aside>
+    </div>
+    <details class="demo">
+      <summary>体验其他场景</summary>
+      <p class="muted">切换场景会重置演示数据。</p>
+      <div class="actions" id="scenarios">
+        <button data-scenario="exclude">批量标记无效</button>
+        <button data-scenario="partial">单部作品下架</button>
+        <button data-scenario="recover">失效源恢复</button>
+      </div>
+    </details>
+    <dialog id="confirm" aria-labelledby="confirm-title">
+      <h2 id="confirm-title">将所选片源标记为无效</h2>
+      <p class="muted">这些片源和它们的内容会从分类与搜索中隐藏。插件中心仍可查看和复测，收藏与播放记录继续保留。</p>
+      <ul id="confirm-list"></ul>
+      <form class="actions" method="dialog">
+        <button value="cancel" autofocus>取消</button><button value="exclude" class="primary">确认标记无效</button>
+      </form>
+    </dialog>
+    <dialog id="keyword" aria-labelledby="keyword-title">
+      <h2 id="keyword-title">提供一个已知片名</h2>
+      <p class="muted">该来源只支持搜索。演示可用片名为「山间来信」。</p>
+      <form method="dialog">
+        <input id="term" aria-label="已知片名" placeholder="输入片名" required>
+        <div class="actions"><button value="cancel" formnovalidate>取消</button><button value="search" class="primary">搜索并检测</button></div>
+      </form>
+    </dialog>
+  </main>
+  <script>
+    const fixture = [
+      { id: "song", name: "松影片库", type: "TVBox", group: "订阅片库", state: "fail", note: "列表可读，两个作品均无法取流", steps: [
+        ["内容入口", "通过", "电影与剧集栏目都返回了作品"],
+        ["山间来信 · 正片", "失败", "两条播放线路均返回 HTTP 410"],
+        ["雨落之后 · 第 1 集", "失败", "另一部作品取流及复测均返回 HTTP 410"],
+      ] },
+      { id: "bei", name: "北岸影院", type: "TVBox", group: "订阅片库", state: "fail", note: "片源接口已下线", steps: [
+        ["内容入口", "失败", "分类与搜索请求均返回 HTTP 410"],
+        ["复测", "失败", "再次请求同一站点线路仍返回 HTTP 410"],
+      ] },
+      { id: "yuan", name: "远帆影视", type: "Kazumi", group: "自选片源", state: "review", note: "上游请求超时", steps: [
+        ["内容入口", "待确认", "请求超时，暂时无法取得样本"],
+        ["处理", "保留", "网络恢复后可单独复测"],
+      ] },
+      { id: "sen", name: "森屿影库", type: "Kazumi", group: "自选片源", state: "review", note: "仅支持搜索，待提供样本片名", steps: [
+        ["搜索抽样", "待确认", "没有可复用的已知作品，也没有分类入口"],
+        ["处理", "保留", "提供一个已知片名，查到作品后检查它的播放链路"],
+      ] },
+      { id: "xing", name: "星河放映", type: "HGhub", group: "订阅片库", state: "pass", note: "一部作品下架，另一部通过验证", steps: [
+        ["冬日来信 · 正片", "失败", "作品详情明确返回已下架"],
+        ["晨雾 · 正片", "通过", "取得正片媒体数据"],
+        ["处理", "保留", "另一部作品可播，继续保留此片源"],
+      ] },
+      { id: "qing", name: "青岚剧场", type: "HGhub", group: "自选片源", state: "pass", note: "样本已取到可播放媒体", steps: [
+        ["内容入口", "通过", "作品列表返回一部剧集"],
+        ["沿海公路 · 第 1 集", "通过", "HLS 播放列表和首个媒体分片均可读取"],
+      ] },
+      { id: "yun", name: "云桥影院", type: "TVBox", group: "自选片源", state: "pass", note: "最近一次抽查通过", steps: [
+        ["旧城日记 · 正片", "通过", "取得正片媒体数据"],
+      ] },
+    ];
+    const recovered = {
+      state: "pass", note: "复测取到可播放媒体",
+      steps: [["内容入口", "通过", "接口恢复，搜索返回了可抽查的作品"], ["山间来信 · 正片", "通过", "已通过正常播放链路取得媒体数据"]],
+    };
+    const checks = { pass: "样本可播", fail: "确认失效", review: "待复测", pending: "未检测" };
+    const modes = { enabled: "启用", disabled: "禁用", invalid: "无效" };
+    const filters = [["all", "全部"], ...Object.entries(modes)];
+    const byId = id => document.getElementById(id);
+    const base = id => fixture.find(row => row.id === id);
+    const canMarkInvalid = row => row.mode === "enabled" && row.state === "fail";
+    const esc = value => String(value).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    let rows, selected, focused, filter, report, undo, scan, scenario, completed, total, usage;
+
+    function reset(next) {
+      clearInterval(scan?.timer);
+      scan = null;
+      scenario = next;
+      rows = fixture.map(row => ({
+        ...row,
+        mode: row.id === "yun" ? "disabled" : next === "recover" && row.id === "bei" ? "invalid" : "enabled",
+      }));
+      selected = new Set(rows.filter(canMarkInvalid).map(row => row.id));
+      filter = next === "recover" ? "invalid" : "all";
+      focused = next === "recover" ? "bei" : next === "partial" ? "xing" : "song";
+      completed = total = rows.filter(row => row.mode !== "disabled").length;
+      report = "检测完成";
+      undo = [];
+      usage = "分类";
+      byId("scope").value = "all";
+      render();
+    }
+
+    function render() {
+      const counts = { enabled: 0, disabled: 0, invalid: 0 };
+      for (const row of rows) counts[row.mode]++;
+      const visible = rows.filter(row => filter === "all" || row.mode === filter);
+      const current = visible.find(row => row.id === focused) ?? visible[0];
+      focused = current?.id;
+      const candidates = rows.filter(row => row.mode === "enabled" && (usage === "搜索" || row.id !== "sen"));
+      const failed = rows.filter(canMarkInvalid).length;
+      const review = rows.filter(row => row.mode === "enabled" && row.state === "review").length;
+      const scope = byId("scope").value;
+      byId("scope").disabled = Boolean(scan);
+      byId("scan").disabled = !scan && !rows.some(row => row.mode === "enabled" && (scope === "all" || row.group === scope));
+      byId("scan").textContent = scan ? "停止检测" : "重新检测";
+      byId("summary").innerHTML = `
+        <div class="summary-head"><strong role="status">${esc(report)} · ${completed} / ${total}</strong>
+          ${undo.length ? '<button id="undo">撤销</button>' : ''}</div>
+        ${scan ? `<progress aria-label="检测进度" value="${completed}" max="${total}"></progress>` : ''}
+        <p class="muted">${failed} 个候选待标记无效 · ${review} 个待复测</p>`;
+      byId("filters").innerHTML = filters.map(([key, label]) =>
+        `<button data-filter="${key}" aria-pressed="${filter === key}">${label}<b>${key === "all" ? rows.length : counts[key]}</b></button>`).join("");
+      byId("results").innerHTML = visible.length ? visible.map(row => `
+        <li class="row ${row.id === focused ? "current" : ""}">
+          ${canMarkInvalid(row) ? `<input type="checkbox" aria-label="选择 ${row.name}" data-select="${row.id}" ${selected.has(row.id) ? "checked" : ""} ${scan ? "disabled" : ""}>` : "<span></span>"}
+          <button data-row="${row.id}" aria-current="${row.id === focused}"><span><strong>${row.name}</strong>
+            <small class="muted">${row.type} · ${row.note}</small></span><span class="state" data-tone="${row.mode}">${modes[row.mode]}</span>
+          </button>
+        </li>`).join("") : '<li class="empty muted">此状态暂无片源</li>';
+      byId("selection").innerHTML = filter === "all" || filter === "enabled"
+        ? `<span class="muted">已选 ${selected.size} 个片源</span>
+        <button class="primary" id="exclude" ${!selected.size || scan ? "disabled" : ""}>标记无效</button>` : "";
+      byId("detail").innerHTML = current ? `
+        <div class="detail-top"><div><h2>${current.name}</h2><p class="muted">${current.type} · ${current.group}</p></div>
+          <span class="state" data-tone="${current.mode}">${modes[current.mode]}</span></div>
+        <p class="reason"><span class="state" data-tone="${current.state}">${checks[current.state]}</span> · ${current.note}</p>
+        ${current.steps.length ? `<ol class="evidence">${current.steps.map(([stage, result, detail]) =>
+          `<li><strong>${stage}</strong><span class="state" data-tone="${result === "失败" ? "fail" : result === "通过" ? "pass" : "review"}">${result}</span>
+            <small class="muted">${detail}</small></li>`).join("")}</ol>` : ""}
+        ${current.mode === "invalid" ? `<p class="muted">${current.state === "pass" ? "复测已通过，恢复启用后重新显示。" : "分类和搜索已隐藏此片源及其内容。"}</p>` : ""}
+        <div class="actions">
+          ${current.mode !== "disabled" ? `<button id="recheck" ${scan ? "disabled" : ""}>${current.id === "sen" ? "输入片名并检测" : "复测此源"}</button>` : ""}
+          ${current.mode !== "invalid" ? `<button id="toggle" ${scan ? "disabled" : ""}>${current.mode === "enabled" ? "禁用片源" : "启用片源"}</button>` : ""}
+          ${current.mode === "invalid" && current.state === "pass" ? `<button class="primary" id="restore" ${scan ? "disabled" : ""}>恢复启用</button>` : ""}</div>
+        ` : '<p class="muted">选择片源查看抽查证据。</p>';
+      byId("usage").innerHTML = `<strong>片源预览</strong>
+        <div class="filters" role="group" aria-label="选择预览入口">
+          ${["分类", "搜索"].map(view => `<button data-usage="${view}" aria-pressed="${usage === view}">${view}</button>`).join("")}
+        </div>
+        <small class="muted" aria-live="polite">${usage}显示 ${candidates.length} 个片源 · ${candidates.map(row => row.name).join("、") || "暂无片源"}</small>`;
+    }
+
+    function start(ids, sample) {
+      if (!ids.length) return;
+      undo = [];
+      completed = 0;
+      total = ids.length;
+      report = "检测中";
+      const timer = setInterval(() => {
+        const id = ids[completed++];
+        const row = rows.find(item => item.id === id);
+        Object.assign(row, sample && ids.length === 1 ? sample : base(id));
+        if (canMarkInvalid(row)) selected.add(id);
+        else selected.delete(id);
+        if (completed === total) {
+          clearInterval(timer);
+          scan = null;
+          report = "检测完成";
+        }
+        render();
+      }, 380);
+      scan = { timer };
+      render();
+    }
+
+    byId("scope").onchange = render;
+    byId("scan").onclick = () => {
+      if (scan) {
+        clearInterval(scan.timer);
+        scan = null;
+        report = "已停止";
+        render();
+        return;
+      }
+      const scope = byId("scope").value;
+      const targets = rows.filter(row => row.mode === "enabled" && (scope === "all" || row.group === scope));
+      for (const row of targets) {
+        Object.assign(row, { state: "pending", note: "等待抽样", steps: [] });
+        selected.delete(row.id);
+      }
+      filter = "all";
+      start(targets.map(row => row.id));
+    };
+    byId("filters").onclick = event => {
+      const button = event.target.closest("[data-filter]");
+      if (!button) return;
+      filter = button.dataset.filter;
+      render();
+      byId("filters").querySelector('[aria-pressed="true"]').focus();
+    };
+    byId("usage").onclick = event => {
+      const button = event.target.closest("[data-usage]");
+      if (!button) return;
+      usage = button.dataset.usage;
+      render();
+      byId("usage").querySelector('[aria-pressed="true"]').focus();
+    };
+    byId("results").onclick = event => {
+      const button = event.target.closest("[data-row]");
+      if (!button) return;
+      focused = button.dataset.row;
+      render();
+      byId("results").querySelector('[aria-current="true"]').focus();
+      if (matchMedia("(max-width: 740px)").matches) byId("detail").scrollIntoView({ block: "nearest" });
+    };
+    byId("results").onchange = event => {
+      const input = event.target;
+      if (input.checked) selected.add(input.dataset.select);
+      else selected.delete(input.dataset.select);
+      render();
+      byId("results").querySelector(`[data-select="${input.dataset.select}"]`).focus();
+    };
+    byId("selection").onclick = event => {
+      if (event.target.id !== "exclude") return;
+      byId("confirm-list").innerHTML = rows.filter(row => selected.has(row.id)).map(row => `<li>${row.name}</li>`).join("");
+      byId("confirm").returnValue = "";
+      byId("confirm").showModal();
+    };
+    byId("confirm").onclose = event => {
+      if (event.target.returnValue !== "exclude") return;
+      undo = [...selected];
+      for (const row of rows) if (selected.has(row.id)) row.mode = "invalid";
+      selected.clear();
+      filter = "invalid";
+      render();
+      byId("summary").querySelector("button").focus();
+    };
+    byId("summary").onclick = event => {
+      if (event.target.id !== "undo") return;
+      for (const row of rows) if (undo.includes(row.id)) { row.mode = "enabled"; selected.add(row.id); }
+      undo = [];
+      filter = "enabled";
+      render();
+      byId("selection").querySelector("button").focus();
+    };
+    byId("detail").onclick = event => {
+      if (event.target.id === "recheck") {
+        if (focused === "sen") {
+          byId("term").value = "";
+          byId("keyword").returnValue = "";
+          byId("keyword").showModal();
+          return;
+        }
+        const sample = scenario === "recover" && focused === "bei" ? recovered : undefined;
+        start([focused], sample);
+      }
+      if (event.target.id === "toggle") {
+        const row = rows.find(row => row.id === focused);
+        row.mode = row.mode === "enabled" ? "disabled" : "enabled";
+        if (canMarkInvalid(row)) selected.add(row.id);
+        else selected.delete(row.id);
+        filter = row.mode;
+        render();
+        byId("results").querySelector('[aria-current="true"]').focus();
+      }
+      if (event.target.id === "restore") {
+        rows.find(row => row.id === focused).mode = "enabled";
+        undo = undo.filter(id => id !== focused);
+        filter = "enabled";
+        render();
+        byId("results").querySelector('[aria-current="true"]').focus();
+      }
+    };
+    byId("keyword").onclose = event => {
+      if (event.target.returnValue !== "search") return;
+      filter = "all";
+      const sample = byId("term").value.trim() === "山间来信" ? recovered : {
+        state: "review", note: "搜索无匹配作品",
+        steps: [["搜索抽样", "待确认", "这次搜索没有匹配作品，可换一个已知片名再测"]],
+      };
+      start(["sen"], sample);
+    };
+    byId("scenarios").onclick = event => {
+      if (event.target.dataset.scenario) {
+        reset(event.target.dataset.scenario);
+        byId("detail").querySelector("button")?.focus();
+      }
+    };
+    reset("exclude");
+  </script>
+</body>
+</html>

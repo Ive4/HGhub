@@ -1,0 +1,140 @@
+[data-tv] {
+  --tv-x: clamp(28px, 4.17vw, 80px);
+  --tv-y: clamp(20px, 5vh, 54px);
+  --tv-control: clamp(40px, 5.2vh, 58px);
+  --tv-label: clamp(15px, 1.46vw, 28px);
+  --tv-focus: #6be8f7;
+}
+
+[data-tv] :is(button, a, input, select, textarea, summary):focus {
+  outline: 3px solid var(--tv-focus) !important;
+  outline-offset: 3px;
+  scroll-margin: 9px;
+}
+
+[data-tv] input[data-tv-adjusting]:focus {
+  outline-offset: 6px;
+  background-color: #6be8f733;
+}
+
+.hg-tv-header {
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 3vw, 52px);
+  flex-shrink: 0;
+  padding: var(--tv-y) var(--tv-x) 12px;
+  color: #f6fafc;
+  background: #111820;
+}
+
+.hg-tv-header[hidden] { display: none; }
+
+[data-tv]:not([data-shared-canvas]) .hg-tv-header {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 32;
+  padding-bottom: 28px;
+  background: linear-gradient(#101820e8, transparent);
+  pointer-events: none;
+}
+
+.hg-tv-brand,
+.hg-tv-nav {
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 1vw, 18px);
+}
+
+.hg-tv-brand { font-size: clamp(20px, 2vw, 38px); font-weight: 700; }
+.hg-tv-brand img { width: clamp(24px, 2.5vw, 48px); }
+
+.hg-tv-nav button {
+  display: grid;
+  place-items: center;
+  min-height: var(--tv-control);
+  min-width: var(--tv-control);
+  padding: 0 .8em;
+  border: 1px solid #e2f3ff35;
+  border-radius: 999px;
+  background: #101b25c9;
+  box-shadow: inset 0 1px 0 #ffffff26;
+  font-size: var(--tv-label);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.hg-tv-nav button[aria-current=page] { background: #daf6fc; color: #10222a; }
+.hg-tv-nav button[aria-label=设置] { margin-left: .4em; }
+
+[data-tv] .cinema-home { --cinema-inset: var(--tv-x); }
+[data-tv] .cinema-home.has-history .cinema-home-stage { flex-basis: 100%; }
+[data-tv] .cinema-history { padding-bottom: var(--tv-y); }
+[data-tv] .cinema-hero-controls { padding: 32px var(--tv-x) var(--tv-y); gap: 12px; }
+[data-tv] .cinema-hero-copy h1 { font-size: clamp(36px, 4vw, 76px); }
+[data-tv] .cinema-hero-copy p,
+[data-tv] .cinema-hero-controls .cinema-source,
+[data-tv] .cinema-home-empty button { font-size: var(--tv-label); }
+
+[data-tv] .cinema-hero-controls .cinema-actions button,
+[data-tv] .cinema-pager button {
+  min-height: var(--tv-control);
+  min-width: var(--tv-control);
+  font-size: var(--tv-label);
+  background: #0d171ed1;
+}
+
+[data-tv] .cinema-hero-controls .cinema-actions .cinema-play {
+  width: auto;
+  aspect-ratio: auto;
+  padding: 0 1em;
+  color: #f6fafc;
+  background: #112c37e8;
+}
+
+[data-tv] .mode-full .hg-watch-heading {
+  padding: var(--tv-y) var(--tv-x) 24px;
+  gap: 16px;
+}
+
+[data-tv] .hg-watch-title h1 { font-size: clamp(22px, 2vw, 38px); }
+[data-tv] .hg-watch-title p { font-size: var(--tv-label); }
+[data-tv] .mode-full .desktop-controls { padding: 18px var(--tv-x) var(--tv-y); }
+[data-tv] .desktop-control-row button,
+[data-tv] .hg-watch-heading > button {
+  min-width: var(--tv-control);
+  min-height: var(--tv-control);
+}
+
+[data-tv] .player-volume-slider { display: none; }
+[data-tv] .player-speed-menu { min-width: 140px; }
+
+.hg-tv-player-panel {
+  position: absolute;
+  z-index: 60;
+  inset: var(--tv-y) var(--tv-x) var(--tv-y) auto;
+  width: min(50vw, 720px);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 20px;
+  border: 1px solid #e2f3ff40;
+  border-radius: 18px;
+  background: #111d25f5;
+  color: #f6fafc;
+  box-shadow: 0 12px 48px #0009;
+}
+
+.hg-tv-player-panel .legacy-panel-body { min-height: 0; overflow: auto; padding: 8px; }
+.hg-tv-player-panel .legacy-panel-heading,
+.hg-tv-player-panel :is(button, select, summary) { font-size: var(--tv-label); }
+.hg-tv-player-panel :is(button, select) { min-height: var(--tv-control); }
+
+[data-tv] .refined-page .hpp-content { padding-inline: var(--tv-x); }
+[data-tv] .refined-page > header { padding-inline: var(--tv-x) !important; }
+[data-tv] .refined-page :is(.hpp-provider-tabs, .refined-search-scroll) { padding-inline: var(--tv-x); }
+[data-tv] .refined-page .refined-search-console { margin-inline: var(--tv-x); }
+[data-tv] .refined-page .hpp-provider-tabs button,
+[data-tv] .refined-page .legacy-search-form,
+[data-tv] .refined-page .refined-search-console > button {
+  min-height: var(--tv-control);
+  font-size: var(--tv-label);
+}

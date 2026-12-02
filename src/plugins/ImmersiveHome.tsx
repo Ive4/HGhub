@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler } from "react";
+import { registerBackHandler } from "../back";
 import { IClose, IGrid, IPlayF } from "../icons";
 import { libraryKey, useHost, type LibraryEntry, type LocalProgress } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
@@ -13,6 +14,7 @@ import { fmtTime } from "../format";
 import "./cinema-home.css";
 
 type QueueItem = { plugin: InstalledPlugin; item: MediaItem };
+export type SourcePickerOpening = "pointer" | "keyboard" | null;
 type SourcePage = { method: string; args: Record<string, unknown>; cursor?: string; done: boolean; seen: Set<string> };
 const shuffle = <T,>(items: T[]) => {
   const result = [...items];
@@ -23,15 +25,15 @@ const shuffle = <T,>(items: T[]) => {
 export const playbackSources = (sources: InstalledPlugin[]) => sources.filter(p => p.methods.includes("media.resolvePlayback") && ["feed.list", "home.getSections", "catalog.list"].some(m => p.methods.includes(m)));
 
 export default function ImmersiveHome(props: { open: OpenMedia; manage: () => void; settings: () => void; active?: boolean }) {
-  const { prefs, sources, ready, library, plugins } = useHost();
+  const { prefs, sources, discoverySources, ready, library, plugins } = useHost();
   const app = useStore();
   const [started, setStarted] = useState(false);
-  const [selecting, setSelecting] = useState(false);
+  const [selecting, setSelecting] = useState<SourcePickerOpening>(null);
   const active = props.active !== false;
   const [visited, setVisited] = useState(active);
   useEffect(() => { if (active) setVisited(true); }, [active]);
   useEffect(() => { setStarted(false); }, [prefs.homeAutoPlay]);
-  const available = playbackSources(sources);
+  const available = playbackSources(discoverySources);
   const hasSelection = prefs.homeMode === "all" ? available.length > 0 : available.some(p => prefs.homeIds.includes(p.meta.id));
   if (!active && !visited) return null;
   const paused = !prefs.homeAutoPlay && !started;
@@ -39,7 +41,7 @@ export default function ImmersiveHome(props: { open: OpenMedia; manage: () => vo
     !!entry.lastProgress && (prefs.mature || !plugins.find(p=>p.meta.id===entry.pluginId)?.meta.mature))
     .sort((a,b)=>b.lastProgress.at-a.lastProgress.at).slice(0,3);
   const showRecent = active && !app.watching && !app.fs && !app.clean && recent.length > 0;
-  const choose = () => setSelecting(true);
+  const choose: MouseEventHandler<HTMLButtonElement> = event => setSelecting(event.detail > 0 ? "pointer" : "keyboard");
   return <div className={"cinema-home"+(showRecent?" has-history":"")}>
     <div className="cinema-home-stage">
       {paused ? <div className="cinema-home-empty">{!ready ? <p>正在加载…</p> : <>
@@ -54,7 +56,7 @@ export default function ImmersiveHome(props: { open: OpenMedia; manage: () => vo
       return <ResumeCard key={libraryKey(entry.pluginId,entry.mediaId)} entry={entry} available={!!source} artwork={!paused && !!source}
         onClick={()=>source ? app.push({kind:"media",pluginId:entry.pluginId,mediaId:entry.mediaId,start:{playlistId,episodeId}}) : props.open(entry.pluginId,entry.mediaId)}/>;
     })}</div></section>}
-    {selecting && active && <SourcePicker plugins={available} close={()=>setSelecting(false)} manage={props.manage}/>}
+    {active && <SourcePicker opening={selecting} plugins={available} close={()=>setSelecting(null)} manage={props.manage}/>}
   </div>;
 }
 
@@ -69,9 +71,9 @@ function ResumeCard({ entry, available, artwork, onClick }: {entry: LibraryEntry
   </button>;
 }
 
-function HomePlayback({ open, manage, settings, active = true }: { open: OpenMedia; manage: () => void; settings: () => void; active?: boolean }) {
+function HomePlayback({ open, manage, settings, active = true }: { open: OpenMedia; manage: () => void; settings: MouseEventHandler<HTMLButtonElement>; active?: boolean }) {
   const host = useHost(), request = usePluginRequests(), app = useStore();
-  const available = playbackSources(host.sources);
+  const available = playbackSources(host.discoverySources);
   const chosen = host.prefs.homeMode === "all" ? available : host.prefs.homeIds.flatMap(id => available.find(p => p.meta.id === id) || []).slice(0, host.prefs.homeMode === "single" ? 1 : undefined);
   const signature = chosen.map(p => p.meta.id + p.revision).join("|");
   const [queue, setQueue] = useState<QueueItem[]>([]), [index, setIndex] = useState(0), [busy, setBusy] = useState(false);
@@ -153,14 +155,35 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
   </div>;
 }
 
-export function SourcePicker({ plugins, close, manage }: { plugins: InstalledPlugin[]; close: () => void; manage: () => void }) {
+export function SourcePicker({ opening, plugins, close, manage }: { opening: SourcePickerOpening; plugins: InstalledPlugin[]; close: () => void; manage: () => void }) {
   const { prefs, setPrefs } = useHost(), ref = useRef<HTMLDialogElement>(null);
+  const onClose = useRef(close);
+  onClose.current = close;
   const [mode, setMode] = useState(prefs.homeMode), [ids, setIds] = useState(prefs.homeIds);
-  useEffect(() => { const dialog = ref.current!; dialog.showModal(); return () => dialog.close(); }, []);
-  return <dialog ref={ref} className="hpp-source-picker" aria-labelledby="source-picker-title" onCancel={close} onClick={e => { if (e.target === e.currentTarget) close(); }}>
-    <div className="hpp-picker-heading"><div><h2 id="source-picker-title">选择首页片源</h2><p>从选中的片源随机播放，选择会自动记住</p></div><button aria-label="关闭片源选择" onClick={close}><IClose size={20}/></button></div>
+  useLayoutEffect(() => {
+    if (!opening) return;
+    setMode(prefs.homeMode);
+    setIds(prefs.homeIds);
+    const dialog = ref.current!;
+    dialog.toggleAttribute("data-motion", opening === "pointer");
+    dialog.showModal();
+    const unregister = registerBackHandler(() => {
+      dialog.removeAttribute("data-motion");
+      onClose.current();
+      return true;
+    });
+    return () => { unregister(); dialog.close(); };
+  }, [opening]);
+  function dismiss(animate = false) {
+    ref.current!.toggleAttribute("data-motion", animate);
+    close();
+  }
+  return <dialog ref={ref} className="hpp-source-picker" aria-labelledby="source-picker-title"
+    onCancel={event => { event.preventDefault(); dismiss(); }}
+    onClick={event => { if (event.target === event.currentTarget) dismiss(event.detail > 0); }}>
+    <div className="hpp-picker-heading"><div><h2 id="source-picker-title">选择首页片源</h2><p>从选中的片源随机播放，选择会自动记住</p></div><button aria-label="关闭片源选择" onClick={event => dismiss(event.detail > 0)}><IClose size={20}/></button></div>
     <div className="hpp-segmented" role="group" aria-label="片源选择模式">{([["single", "单选"], ["multiple", "多选"], ["all", "全选"]] as const).map(([id, title]) => <button key={id} aria-pressed={mode === id} onClick={() => { setMode(id); if (id === "single") setIds(ids.filter(v => plugins.some(p => p.meta.id === v)).slice(0, 1)); }}>{title}</button>)}</div>
     <div className="hpp-picker-list">{plugins.map(p => <label key={p.meta.id}><span className="hpp-plugin-icon"><IGrid size={20}/></span><span><strong>{p.meta.name}</strong><small>{p.meta.description || "已启用的数据源"}</small></span><input name="home-source" type={mode === "single" ? "radio" : "checkbox"} disabled={mode === "all"} checked={mode === "all" || ids.includes(p.meta.id)} onChange={e => setIds(mode === "single" ? [p.meta.id] : e.target.checked ? [...ids, p.meta.id] : ids.filter(id => id !== p.meta.id))}/></label>)}</div>
-    {!plugins.length && <p className="hpp-muted">还没有可播放的片源。</p>}<footer><button onClick={() => { close(); manage(); }}>管理插件</button><button onClick={() => { setMode("multiple"); setIds([]); }}>清空选择</button><button className="primary" onClick={() => { setPrefs({ homeMode: mode, homeIds: ids }); close(); }}>保存选择</button></footer>
+    {!plugins.length && <p className="hpp-muted">还没有可播放的片源。</p>}<footer><button onClick={() => { dismiss(); manage(); }}>管理插件</button><button onClick={() => { setMode("multiple"); setIds([]); }}>清空选择</button><button className="primary" onClick={event => { setPrefs({ homeMode: mode, homeIds: ids }); dismiss(event.detail > 0); }}>保存选择</button></footer>
   </dialog>;
 }

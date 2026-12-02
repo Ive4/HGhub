@@ -1,12 +1,13 @@
 import ProxySettings from "./ProxySettings";
-import { playbackSources, SourcePicker } from "./ImmersiveHome";
-import { ICpu, IBack, IChevR, IGrid, IMoon, ISun, IVolMute, IPlayF, IRefresh, ILockF, IHeart, IInfo } from "../icons";
+import { playbackSources, SourcePicker, type SourcePickerOpening } from "./ImmersiveHome";
+import { ICpu, IBack, IChevR, IGrid, IMoon, ISun, IVolMute, IPlayF, IRefresh, ILockF, IHeart, IInfo, ISparkF } from "../icons";
 import type { ReactNode } from "react";
 import { Toggle } from "../components/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { checkAppUpdate, type AppRelease } from "../appUpdates";
 import { useStore, type Tab } from "../store";
+import { animateEntrance, isMotionLevel, MOTION_PRESETS, REDUCED_MOTION_QUERY, type MotionEffect } from "../motion";
 import { APP_VERSION, isMobile } from "../environment";
 import { useHost } from "./HostContext";
 import { BrowseFrame, Notice } from "./BrowsePages";
@@ -17,8 +18,8 @@ import { MAX_SOURCE_CHECK_CONCURRENCY } from "./useSourceChecks";
 import "./cinema-management.css";
 export default function ApplicationSettings({ onBack, managePlugins }: { onBack: () => void; managePlugins: () => void }) {
   const app = useStore(), host = useHost(), [error, setError] = useState("");
-  const [picker, setPicker] = useState(false);
-  const available = playbackSources(host.sources), selected = available.filter(p => host.prefs.homeIds.includes(p.meta.id));
+  const [picker, setPicker] = useState<SourcePickerOpening>(null);
+  const available = playbackSources(host.discoverySources), selected = available.filter(p => host.prefs.homeIds.includes(p.meta.id));
   const request = usePluginRequests(), [resolverPrefs, setResolverPrefs] = useState<Record<string, string>>({}), [clearing, setClearing] = useState(false);
   useEffect(() => { let live = true; void request<Record<string, string>>("resolver.preferences.get").then(p => { if (live) setResolverPrefs(p); }).catch(e => { if (live) setError(pluginError(e)); }); return () => { live = false; }; }, [request]);
   const updates = pendingUpdates(host.updates).length;
@@ -46,6 +47,7 @@ export default function ApplicationSettings({ onBack, managePlugins }: { onBack:
       </button>
       <div className="refined-settings-column">
       <Section title="外观"><Setting icon={app.theme==="dark"?<IMoon size={16}/>:<ISun size={16}/>} title="深色外观" description="切换应用的深色与浅色外观"><Toggle label="深色外观" on={app.theme==="dark"} onChange={on=>app.setTheme(on?"dark":"light")}/></Setting>
+        <MotionSetting/>
         <Setting icon={<IGrid size={16}/>} title="每行卡片数"><select className="settings-select" aria-label="每行卡片数" value={app.cardColumns} onChange={e=>app.setCardColumns(Number(e.target.value))}><option value={0}>自动</option>{[4,5,6,7,8].map(n=><option value={n} key={n}>{n}</option>)}</select></Setting>
         <Setting icon={<IGrid size={16}/>} title="启动后打开"><select className="settings-select" aria-label="启动后打开" value={app.startPage} onChange={e=>app.setStartPage(e.target.value as Tab)}><option value="home">首页</option><option value="search">搜索</option><option value="category">分类</option><option value="profile">我的</option></select></Setting>
         {!isMobile&&<Setting icon={<IGrid size={16}/>} title="记住窗口位置和大小" description="下次启动恢复上次关闭时的窗口">
@@ -55,7 +57,7 @@ export default function ApplicationSettings({ onBack, managePlugins }: { onBack:
       </Section>
       <Section title="播放">
         <Setting icon={<IPlayF size={16}/>} title="首页自动播放"><Toggle label="首页自动播放" on={host.prefs.homeAutoPlay} onChange={homeAutoPlay=>host.setPrefs({homeAutoPlay})}/></Setting>
-        <button className="w-full text-left" onClick={()=>setPicker(true)} aria-haspopup="dialog"><Setting icon={<IGrid size={16}/>} title="首页播放片源" description={host.prefs.homeMode==="all"?`全部片源 · ${available.length} 个`:host.prefs.homeMode==="single"?selected[0]?.meta.name||"尚未选择片源":`已选择 ${selected.length} 个片源`}><IChevR size={15}/></Setting></button>
+        <button className="w-full text-left" onClick={event=>setPicker(event.detail>0?"pointer":"keyboard")} aria-haspopup="dialog"><Setting icon={<IGrid size={16}/>} title="首页播放片源" description={host.prefs.homeMode==="all"?`全部片源 · ${available.length} 个`:host.prefs.homeMode==="single"?selected[0]?.meta.name||"尚未选择片源":`已选择 ${selected.length} 个片源`}><IChevR size={15}/></Setting></button>
         <Setting icon={<IVolMute size={16}/>} title="启动时静音" description="开启后，下次启动时静音"><Toggle label="启动时静音" on={app.muteOnStartup} onChange={app.setMuteOnStartup}/></Setting>
         <Setting icon={<IPlayF size={16}/>} title="自动播放下一条" description="播完后继续下一集或下一部作品"><Toggle label="自动播放下一条" on={host.prefs.autoNext} onChange={autoNext=>host.setPrefs({autoNext})}/></Setting>
         <Setting icon={<IRefresh size={16}/>} title="播放失败后尝试其他播放流" description="尝试当前来源可用的其他播放流"><Toggle label="播放失败后尝试其他播放流" on={host.prefs.playbackFallback} onChange={playbackFallback=>host.setPrefs({playbackFallback})}/></Setting>
@@ -80,7 +82,60 @@ export default function ApplicationSettings({ onBack, managePlugins }: { onBack:
       <Section title="网络"><ProxySettings/><Setting icon={<ILockF size={16}/>} title="严格安全模式" description="用于插件与媒体请求。自建服务需要访问局域网时可关闭。"><Toggle label="严格安全模式" on={app.strictSecurity} disabled={!app.strictSecurityReady||app.securityPending} onChange={on=>void app.setStrictSecurity(on).catch(e=>setError(pluginError(e)))}/></Setting></Section>
       <Section title="关于"><Setting icon={<IInfo size={16}/>} title={`HGhub ${APP_VERSION}`} description="由用户自行导入内容源与解析器的插件视频播放器"/><AppUpdateSetting/></Section>
     </div></div></div>
-    {picker&&<SourcePicker plugins={available} close={()=>setPicker(false)} manage={managePlugins}/>}
+    <SourcePicker opening={picker} plugins={available} close={()=>setPicker(null)} manage={managePlugins}/>
+  </div>;
+}
+
+function MotionSetting() {
+  const { motionLevel, setMotionLevel } = useStore();
+  const [effect, setEffect] = useState<MotionEffect>("page");
+  const [playback, setPlayback] = useState(0);
+  const [reduced, setReduced] = useState(() => matchMedia(REDUCED_MOTION_QUERY).matches);
+  const surface = useRef<HTMLElement>(null);
+  const preset = MOTION_PRESETS[motionLevel];
+  const replay = () => setPlayback(value => value + 1);
+
+  useEffect(() => {
+    const media = matchMedia(REDUCED_MOTION_QUERY);
+    const update = () => setReduced(media.matches);
+    media.addListener(update);
+    update();
+    return () => media.removeListener(update);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!surface.current || !playback || motionLevel === "off" || reduced) return;
+    const animation = animateEntrance(surface.current, { preset: MOTION_PRESETS[motionLevel], effect });
+    return () => animation.cancel();
+  }, [effect, motionLevel, playback, reduced]);
+
+  return <div>
+    <Setting icon={<ISparkF size={16}/>} title="界面动效">
+      <select className="settings-select" aria-label="界面动效" value={motionLevel} onChange={event => {
+        const level = event.currentTarget.value;
+        if (!isMotionLevel(level)) return;
+        setMotionLevel(level);
+        replay();
+      }}>
+        {Object.entries(MOTION_PRESETS).map(([value, option]) => <option key={value} value={value}>{option.label}</option>)}
+      </select>
+    </Setting>
+    <div className="settings-motion-preview">
+      <p role="status">{reduced ? "系统已开启减少动态效果，内容会立即显示。" : `${preset.label} · ${preset.description}`}</p>
+      <div className="settings-motion-actions">
+        <div role="group" aria-label="预览动作">
+          <button type="button" aria-pressed={effect === "page"} onClick={() => { setEffect("page"); replay(); }}>切换页面</button>
+          <button type="button" aria-pressed={effect === "dialog"} onClick={() => { setEffect("dialog"); replay(); }}>打开弹层</button>
+        </div>
+        <button type="button" onClick={replay}>重播预览</button>
+      </div>
+      <div className="settings-motion-stage">
+        <section ref={surface} data-effect={effect} aria-label="动效示例">
+          <h3>{effect === "page" ? "分类" : "选择片源"}</h3>
+          <ul>{(effect === "page" ? ["电影", "剧集", "动画"] : ["青岚剧场", "北岸剧集", "森屿影库"]).map(item => <li key={item}>{item}</li>)}</ul>
+        </section>
+      </div>
+    </div>
   </div>;
 }
 

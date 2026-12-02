@@ -31,7 +31,8 @@ mod updater;
 pub use distribution::{
     DocumentReader, ImportKind, ImportPreview, ImportReport, PluginOrigin, UpdateCheck,
 };
-pub use source_health::{SourceCheck, SourceCheckUpdate};
+pub(crate) use distribution::ImportInput;
+pub use source_health::{AvailabilityChange, SourceCheck, SourceCheckUpdate, SourceTarget};
 pub use updater::{Subscription, UpdatePolicy, UpdateState};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,6 +42,8 @@ struct IndexEntry {
     enabled: bool,
     #[serde(default)]
     group_disabled: bool,
+    #[serde(default)]
+    source_invalid: bool,
     source: Option<String>,
     #[serde(default)]
     origin: Option<PluginOrigin>,
@@ -69,6 +72,7 @@ pub struct PluginInfo {
     pub enabled: bool,
     pub configured_enabled: bool,
     pub group_enabled: bool,
+    pub source_invalid: bool,
     pub source: Option<String>,
     pub origin: Option<PluginOrigin>,
     pub can_restore: bool,
@@ -271,6 +275,7 @@ impl PluginManager {
             let next = entries.remove(id).map(|configuration| IndexEntry {
                 enabled: configuration.enabled,
                 group_disabled: configuration.group_disabled,
+                source_invalid: configuration.source_invalid,
                 settings: configuration.settings,
                 ..plugin.entry.clone()
             });
@@ -525,6 +530,7 @@ impl PluginManager {
             enabled,
             configured_enabled: p.entry.enabled,
             group_enabled: !p.entry.group_disabled,
+            source_invalid: p.entry.source_invalid,
             source: p.entry.source.clone(),
             origin: p.entry.origin.clone(),
             can_restore: false,
@@ -629,6 +635,7 @@ impl PluginManager {
         let mut settings = BTreeMap::new();
         let mut endpoint = Value::Null;
         let mut was_enabled = true;
+        let mut source_invalid = false;
         let mut previous = None;
         if let Some(p) = &existing {
             let p = p.lock().await;
@@ -643,6 +650,7 @@ impl PluginManager {
             settings = p.entry.settings.clone();
             endpoint = p.entry.endpoint.clone();
             was_enabled = p.entry.enabled;
+            source_invalid = p.entry.source_invalid;
             if !restoring && p.entry.usable {
                 previous = Some(distribution::Snapshot {
                     code: std::fs::read_to_string(self.root.join(&meta.id).join("plugin.js"))?,
@@ -687,6 +695,7 @@ impl PluginManager {
             meta: meta.clone(),
             enabled: enabled.unwrap_or(was_enabled),
             group_disabled: false,
+            source_invalid,
             source,
             origin,
             usable: false,

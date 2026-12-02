@@ -1,3 +1,9 @@
+use axum::{
+    http::{header, StatusCode},
+    response::IntoResponse,
+    routing::get,
+    Json, Router,
+};
 use hghub_hpp::{ipc::dispatch, PluginManager};
 use serde_json::{json, Value};
 use std::sync::{
@@ -7,17 +13,31 @@ use std::sync::{
 
 fn source(id: &str, listing: &str) -> String {
     format!(
-        r#"export const meta = {{ id: "fixture.{id}", name: "虚构来源", version: "1.0.0", protocol: 1 }};
+        r#"export const meta = {{ id: "fixture.{id}", name: "虚构来源", version: "1.0.0", protocol: 1, allowInsecureHttp:true }};
 export default hg => ({{
     catalog: {{
         getCategories() {{ return [{{id:"one", label:"电影"}}, {{id:"two", label:"剧集"}}]; }},
         list({{categoryId}}) {{ {listing} }},
     }},
     media: {{
-        getDetail({{id}}) {{ return {{id, title:"影片", playlists:[]}}; }},
+        getDetail({{id}}) {{ return {{id, title:"影片", playlists:[{{id:"main",episodes:[{{id:"ep",index:1}}]}}]}}; }},
         resolvePlayback() {{ return {{streams:[{{url:"https://media.example/item.mp4",format:"progressive"}}]}}; }},
     }},
 }});"#
+    )
+}
+
+async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (origin, task)
+}
+
+async fn mp4_prefix() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "video/mp4")],
+        b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x01isomiso2".as_slice(),
     )
 }
 
@@ -32,9 +52,68 @@ async fn check(manager: &Arc<PluginManager>, id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn checks_require_real_content_and_retain_only_current_results_across_restart() {
+async fn broken_playback_can_be_marked_invalid_without_disabling_the_plugin() {
     let directory = tempfile::tempdir().unwrap();
     let manager = Arc::new(PluginManager::open(directory.path().into()).unwrap());
+    let code = source(
+        "broken",
+        r#"return {items:[{id:categoryId,title:categoryId,type:"movie"}]};"#,
+    )
+    .replace(
+        r#"return {id, title:"影片", playlists:[{id:"main",episodes:[{id:"ep",index:1}]}]};"#,
+        r#"throw new hg.PluginError("UPSTREAM_CHANGED","作品详情已失效");"#,
+    );
+    let other = code.replace("fixture.broken", "fixture.other");
+    manager.import_code(code, None, false).await.unwrap();
+    manager.import_code(other, None, false).await.unwrap();
+    let checked = check(&manager, "broken").await;
+    let checked_other = check(&manager, "other").await;
+    assert_eq!(checked["check"]["state"], "unavailable");
+    assert_eq!(checked["check"]["evidence"].as_array().unwrap().len(), 2);
+    let first = json!({"id":"fixture.broken","revision":checked["revision"]});
+    let stale = dispatch(
+        &manager,
+        "source.setAvailability".into(),
+        json!({"mode":"invalid","targets":[first,{"id":"fixture.other","revision":"obsolete"}]}),
+    )
+    .await;
+    assert!(stale.is_err());
+    let list = dispatch(&manager, "list".into(), json!({})).await.unwrap();
+    assert!(list
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| p["sourceInvalid"] == false));
+    dispatch(
+        &manager,
+        "source.setAvailability".into(),
+        json!({"mode":"invalid","targets":[first,{"id":"fixture.other","revision":checked_other["revision"]}]}),
+    )
+    .await
+    .unwrap();
+    drop(manager);
+    let reopened = Arc::new(PluginManager::open(directory.path().into()).unwrap());
+    let list = dispatch(&reopened, "list".into(), json!({})).await.unwrap();
+    assert!(list
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| p["sourceInvalid"] == true && p["enabled"] == true));
+    assert_eq!(
+        check(&reopened, "broken").await["check"]["state"],
+        "unavailable"
+    );
+}
+
+#[tokio::test]
+async fn checks_require_real_content_and_retain_only_current_results_across_restart() {
+    let (origin, server) = serve(Router::new().route("/clip.mp4", get(mp4_prefix))).await;
+    let origin = format!("{origin}/clip.mp4");
+    let fixture = |id: &str, listing: &str| {
+        source(id, listing).replace("https://media.example/item.mp4", &origin)
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
     let changed = r#"throw new hg.PluginError("UPSTREAM_CHANGED", "内容接口已变更");"#;
     let movie = r#"return {items:[{id:"one", title:"影片", type:"movie"}]};"#;
     let cases = [
@@ -53,14 +132,14 @@ async fn checks_require_real_content_and_retain_only_current_results_across_rest
     ];
     for (id, listing, state) in cases {
         manager
-            .import_code(source(id, listing), None, false)
+            .import_code(fixture(id, listing), None, false)
             .await
             .unwrap();
         assert_eq!(check(&manager, id).await["check"]["state"], state);
     }
     manager
         .import_code(
-            source(
+            fixture(
                 "partial",
                 &format!(r#"if (categoryId === "one") {{ {changed} }} {movie}"#),
             ),
@@ -75,7 +154,8 @@ async fn checks_require_real_content_and_retain_only_current_results_across_rest
     );
     drop(manager);
 
-    let reopened = Arc::new(PluginManager::open(directory.path().into()).unwrap());
+    let reopened =
+        Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
     let info = dispatch(&reopened, "list".into(), json!({})).await.unwrap();
     let gone = info
         .as_array()
@@ -85,7 +165,7 @@ async fn checks_require_real_content_and_retain_only_current_results_across_rest
         .unwrap();
     assert_eq!(gone["sourceCheck"]["state"], "unavailable");
     reopened
-        .import_code(source("gone", movie), None, false)
+        .import_code(fixture("gone", movie), None, false)
         .await
         .unwrap();
     let info = dispatch(&reopened, "list".into(), json!({})).await.unwrap();
@@ -100,11 +180,73 @@ async fn checks_require_real_content_and_retain_only_current_results_across_rest
         check(&reopened, "gone").await["check"]["state"],
         "available"
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn search_only_source_checks_the_hls_segment_in_addition_to_the_manifest() {
+    let gone = Arc::new(AtomicBool::new(true));
+    let router = Router::new()
+        .route(
+            "/live.m3u8",
+            get(|| async { "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nsegment.m4s\n" }),
+        )
+        .route(
+            "/segment.m4s",
+            get({
+                let gone = gone.clone();
+                move || {
+                    let gone = gone.clone();
+                    async move {
+                        if gone.load(Ordering::Relaxed) {
+                            StatusCode::GONE.into_response()
+                        } else {
+                            mp4_prefix().await.into_response()
+                        }
+                    }
+                }
+            }),
+        );
+    let (origin, server) = serve(router).await;
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
+    let code = format!(
+        r#"export const meta = {{id:"fixture.searchonly",name:"Search fixture",version:"1.0.0",protocol:1,allowInsecureHttp:true}};
+export default () => ({{
+    search: {{search({{query}}) {{
+        return {{items:query==="fixture" ? [{{id:"a",title:"First"}},{{id:"b",title:"Second"}}] : []}};
+    }}}},
+    media: {{
+        getDetail({{id}}) {{ return {{id,title:id,playlists:[{{id:"main",episodes:[{{id:"ep",index:1}}]}}]}}; }},
+        resolvePlayback() {{ return {{streams:[{{url:"{origin}/live.m3u8",format:"hls"}}]}}; }},
+    }},
+}});"#
+    );
+    manager.import_code(code, None, false).await.unwrap();
+    let check = |query| {
+        dispatch(
+            &manager,
+            "source.check".into(),
+            json!({"id":"fixture.searchonly","requestId":"search-only","query":query}),
+        )
+    };
+    let blank = check("").await.unwrap();
+    assert_eq!(blank["check"]["state"], "review");
+    assert_eq!(blank["check"]["needsQuery"], true);
+    assert_eq!(check("missing").await.unwrap()["check"]["state"], "review");
+    let failed = check("fixture").await.unwrap();
+    assert_eq!(failed["check"]["state"], "unavailable");
+    assert!(failed["check"]["reason"].as_str().unwrap().contains("410"));
+    gone.store(false, Ordering::Relaxed);
+    assert_eq!(
+        check("fixture").await.unwrap()["check"]["state"],
+        "available"
+    );
+    server.abort();
 }
 
 #[tokio::test]
 async fn tvbox_probe_marks_http_gone_and_recovers_the_same_source() {
-    use axum::{http::StatusCode, response::IntoResponse, routing::get, Json, Router};
     let gone = Arc::new(AtomicBool::new(true));
     let router = Router::new()
         .route(
@@ -114,7 +256,7 @@ async fn tvbox_probe_marks_http_gone_and_recovers_the_same_source() {
                     "key":"demo","name":"虚构站点","type":1,"api":"./vod"
                 }]}))
             }),
-        )
+        ).route("/clip.mp4", get(mp4_prefix))
         .route(
             "/vod",
             get({
@@ -127,7 +269,7 @@ async fn tvbox_probe_marks_http_gone_and_recovers_the_same_source() {
                         }
                         Json(json!({
                             "class":[{"type_id":"1","type_name":"电影"}],
-                            "list":[{"vod_id":"a","vod_name":"山间来信"}],
+                            "list":[{"vod_id":"a","vod_name":"山间来信","vod_play_from":"main","vod_play_url":"正片$./clip.mp4"}],
                             "page":1,"pagecount":1
                         }))
                         .into_response()
@@ -135,9 +277,8 @@ async fn tvbox_probe_marks_http_gone_and_recovers_the_same_source() {
                 }
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let config = format!("http://{}/feed", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (origin, server) = serve(router).await;
+    let config = format!("{origin}/feed");
     let directory = tempfile::tempdir().unwrap();
     let manager = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
     let preview = dispatch(
@@ -160,9 +301,23 @@ async fn tvbox_probe_marks_http_gone_and_recovers_the_same_source() {
     };
     let failed = probe("first").await.unwrap();
     assert_eq!(failed["check"]["state"], "unavailable");
+    let apply = |mode| {
+        dispatch(
+            &manager,
+            "source.setAvailability".into(),
+            json!({"mode":mode,"targets":[{"id":id,"revision":failed["revision"]}]}),
+        )
+    };
+    apply("invalid").await.unwrap();
+    assert!(apply("restore").await.is_err());
     gone.store(false, Ordering::Relaxed);
     let passed = probe("second").await.unwrap();
     assert_eq!(passed["check"]["state"], "available");
     assert_eq!(failed["revision"], passed["revision"]);
+    let list = dispatch(&manager, "list".into(), json!({})).await.unwrap();
+    assert_eq!(list[0]["sourceInvalid"], true);
+    apply("restore").await.unwrap();
+    let list = dispatch(&manager, "list".into(), json!({})).await.unwrap();
+    assert_eq!(list[0]["sourceInvalid"], false);
     server.abort();
 }

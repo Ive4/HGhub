@@ -108,18 +108,24 @@ pub async fn dispatch(
             manager.resolver_preferences.clear()?;
             Value::Null
         }
-        "distribution.preview" => json!(
-            manager
-                .preview_import(
-                    serde_json::from_value(p["kind"].clone()).map_err(|_| PluginError::invalid(
-                        "请选择 HGhub 插件、TVBox 源或 Kazumi 规则"
-                    ))?,
-                    serde_json::from_value(p["locations"].clone())
-                        .map_err(|_| PluginError::invalid("缺少 locations 数组"))?,
-                    text(p, "requestId")?
-                )
-                .await?
-        ),
+        "distribution.preview" => {
+            use crate::manager::ImportInput;
+            let mode = if p["kind"] == "auto" {
+                None
+            } else {
+                Some(serde_json::from_value(p["kind"].clone())
+                    .map_err(|_| PluginError::invalid("请选择自动识别、HGhub 插件、TVBox 源或 Kazumi 规则"))?)
+            };
+            let input = match (p.get("locations"), p.get("content")) {
+                (Some(locations), None) => ImportInput::Locations(serde_json::from_value(locations.clone())
+                    .map_err(|_| PluginError::invalid("来源地址必须是一组文本"))?),
+                (None, Some(content)) => ImportInput::Content(content.as_str()
+                    .filter(|text| !text.trim().is_empty())
+                    .ok_or_else(|| PluginError::invalid("请粘贴要读取的内容"))?.into()),
+                _ => return Err(PluginError::invalid("请选择地址、文件或粘贴内容")),
+            };
+            json!(manager.preview_input(mode, input, text(p, "requestId")?).await?)
+        }
         "distribution.apply" => json!(
             manager
                 .apply_import(
@@ -202,11 +208,20 @@ pub async fn dispatch(
                 .endpoint_probe(text(p, "id")?, text(p, "requestId")?.into())
                 .await?
         }
-        "source.check" => json!(
-            manager
-                .check_source(text(p, "id")?, text(p, "requestId")?)
-                .await?
-        ),
+        "source.check" => {
+            let query = p.get("query").map(|value| {
+                value.as_str().ok_or_else(|| PluginError::invalid("检测片名必须是文本"))
+            }).transpose()?;
+            json!(manager.check_source(text(p, "id")?, text(p, "requestId")?, query).await?)
+        }
+        "source.setAvailability" => {
+            let mode = serde_json::from_value(p["mode"].clone())
+                .map_err(|_| PluginError::invalid("无效的片源状态操作"))?;
+            let targets = serde_json::from_value(p["targets"].clone())
+                .map_err(|_| PluginError::invalid("待修改的片源无效"))?;
+            manager.set_source_availability(mode, targets).await?;
+            Value::Null
+        }
         "endpoint.set" => json!(
             manager
                 .endpoint_set(text(p, "id")?, text(p, "endpointId")?)

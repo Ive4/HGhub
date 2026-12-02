@@ -21,7 +21,7 @@ struct Entry {
 pub(super) struct Cache {
     entries: Mutex<Vec<Entry>>,
     pending: tokio::sync::Mutex<()>,
-    cancel: Mutex<Option<CancellationToken>>,
+    pub(super) cancel: Mutex<Option<CancellationToken>>,
 }
 impl Cache {
     pub(super) fn cancel(&self) {
@@ -244,7 +244,7 @@ impl PluginManager {
                         .await?;
                     let text = std::str::from_utf8(&bytes)
                         .map_err(|_| PluginError::invalid("HLS 清单编码无效"))?;
-                    let (playlists, resources) = plan(text, position);
+                    let (playlists, resources) = plan(text, position, false);
                     queue.extend(playlists);
                     for (index, range) in resources {
                         self.warm_resource(&session, id, index, range, &cancel)
@@ -416,7 +416,7 @@ impl PluginManager {
 
 // Parse only rewritten local references; no upstream URL or credential crosses IPC.
 // Unsupported byte-range playlists are left to normal playback rather than warmed incorrectly.
-fn plan(text: &str, position: f64) -> (Vec<usize>, Vec<(usize, Option<String>)>) {
+pub(super) fn plan(text: &str, position: f64, source_check: bool) -> (Vec<usize>, Vec<(usize, Option<String>)>) {
     let id = |raw: &str| raw.trim().split('?').next()?.rsplit('/').next()?.parse::<usize>().ok();
     let uri = regex::Regex::new(r#"URI="([^"]*)""#).unwrap();
     let attr = |line: &str| uri.captures(line).and_then(|c| id(&c[1]));
@@ -460,7 +460,7 @@ fn plan(text: &str, position: f64) -> (Vec<usize>, Vec<(usize, Option<String>)>)
         }
         return (playlists, resources);
     }
-    if !text.contains("#EXT-X-ENDLIST") || text.contains("BYTERANGE") {
+    if (!source_check && !text.contains("#EXT-X-ENDLIST")) || text.contains("BYTERANGE") {
         return (vec![], vec![]);
     }
     for line in text.lines().map(str::trim) {
@@ -475,7 +475,7 @@ fn plan(text: &str, position: f64) -> (Vec<usize>, Vec<(usize, Option<String>)>)
                 .and_then(|v| v.parse::<f64>().ok())
                 .unwrap_or(0.0);
         } else if !line.starts_with('#') && !line.is_empty() {
-            if time + duration > position.max(0.0) && count < 2 {
+            if time + duration > position.max(0.0) && count < if source_check { 1 } else { 2 } {
                 for index in [key, map, id(line)].into_iter().flatten() {
                     if !resources.iter().any(|(old, _)| *old == index) {
                         resources.push((index, None));
@@ -494,11 +494,11 @@ mod tests {
     use super::*;
     #[test]
     fn warm_plan_uses_resume_dependencies_and_selected_audio() {
-        let (_, parts) = plan("#EXTM3U\n#EXT-X-KEY:URI=\"http://local/1\"\n#EXT-X-MAP:URI=\"http://local/2\"\n#EXTINF:10,\nhttp://local/3\n#EXTINF:10,\nhttp://local/4\n#EXT-X-ENDLIST", 12.0);
+        let (_, parts) = plan("#EXTM3U\n#EXT-X-KEY:URI=\"http://local/1\"\n#EXT-X-MAP:URI=\"http://local/2\"\n#EXTINF:10,\nhttp://local/3\n#EXTINF:10,\nhttp://local/4\n#EXT-X-ENDLIST", 12.0, false);
         assert_eq!(parts, vec![(1, None), (2, None), (4, None)]);
-        let (lists, _) = plan("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",DEFAULT=YES,URI=\"http://local/2\"\n#EXT-X-STREAM-INF:BANDWIDTH=10,AUDIO=\"a\"\nhttp://local/1\n#EXT-X-STREAM-INF:BANDWIDTH=20\nhttp://local/3", 0.0);
+        let (lists, _) = plan("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",DEFAULT=YES,URI=\"http://local/2\"\n#EXT-X-STREAM-INF:BANDWIDTH=10,AUDIO=\"a\"\nhttp://local/1\n#EXT-X-STREAM-INF:BANDWIDTH=20\nhttp://local/3", 0.0, false);
         assert_eq!(lists, vec![1, 2]);
-        assert!(plan("#EXTM3U\n#EXTINF:10,\nhttp://local/1", 0.0)
+        assert!(plan("#EXTM3U\n#EXTINF:10,\nhttp://local/1", 0.0, false)
             .1
             .is_empty());
     }

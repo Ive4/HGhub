@@ -35,8 +35,10 @@
 .hpp-poster>span{font-size:24px;letter-spacing:1px}
 .hpp-media-card strong{font-size:12px;font-weight:550;margin-top:7px;line-height:1.4}
 .hpp-media-card p{font-size:10px;line-height:1.5;margin-top:3px}
-.hpp-media-card:hover .hpp-poster img{transform:scale(1.035)}
-.hpp-poster img{transition:transform .2s ease}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .win-root:not([data-motion-level="off"]) .hpp-media-card:hover .hpp-poster img{transform:scale(1.035)}
+  .hpp-poster img{transition:transform var(--hg-page-motion) ease}
+}
 .hpp-page button.hpp-view-all{align-self:flex-start;flex:0 0 76px;height:168px;display:flex;flex-direction:column;gap:9px;border-radius:6px;font-size:11px;color:var(--p-mut);background:var(--p-s2)}
 .hpp-view-all>span{display:grid;place-items:center;border-radius:50%;width:34px;height:34px;background:var(--p-s3)}
 .hpp-preview-skeleton{display:flex;gap:10px;overflow:hidden}

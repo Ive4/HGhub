@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setMobileOrientation } from "../orientation";
-import { isMobile } from "../environment";
+import { isMobile, isTv } from "../environment";
 import { fmtTime } from "../format";
 import { useStore } from "../store";
 import { PlaybackWindowActions } from "./DesktopChrome";
@@ -18,7 +18,7 @@ export type PlayerPanel = "detail" | "episodes" | "comments" | "playback";
 type SurfacePanel = PlayerPanel | "more";
 export interface FeedPresentation {
   playIntent?: number; mode?: "preview" | "feed" | "full"; onOpenDetail?: () => void;
-  sourceName?: string; onBeginPlayback?: () => void; onChooseSource?: () => void;
+  sourceName?: string; onBeginPlayback?: () => void; onChooseSource?: MouseEventHandler<HTMLButtonElement>;
   title?: string; author?: string; description?: string; score?: number; poster?: string;
   episodeLabel?: string; qualityLabel?: string; episodeCount?: number; favorite?: boolean; onFavorite?: () => void;
   panels?: Partial<Record<PlayerPanel, ReactNode>>; social?: ReactNode;
@@ -41,6 +41,7 @@ export default function Feed({media, position, active=true, preparing=false, err
   const store=useStore(), {muted,setMuted,volume,setVolume}=store;
   const activeRef = useRef(active); activeRef.current = active;
   const isDesktop=!isMobile, preview=mode!=="full";
+const isTouch = isMobile && !isTv;
   const boxRef=useRef<HTMLDivElement>(null), videoRef=useRef<VideoHandle>(null);
   const lastWheel=useRef(0);
   const playKey=media ? `${media.sessionId}:${media.version}` : "pending", playUrl=media?.url;
@@ -219,7 +220,7 @@ export default function Feed({media, position, active=true, preparing=false, err
   useEffect(()=>{const sync=()=>setFullscreen(!!document.fullscreenElement);document.addEventListener("fullscreenchange",sync);return()=>document.removeEventListener("fullscreenchange",sync);},[]);
   const toggleFull=()=>{const el=boxRef.current?.parentElement?.parentElement;if(document.fullscreenElement)void document.exitFullscreen();else void el?.requestFullscreen().catch(()=>toast("当前环境无法进入全屏"));};
   useEffect(()=>{
-    if(!active || controlsLocked)return;
+    if(!active || controlsLocked || isTv)return;
     const key=(e:KeyboardEvent)=>{
       if(e.defaultPrevented || document.querySelector("dialog[open]") || (e.target as HTMLElement).closest("input,textarea,select,button,[contenteditable=true]"))return;
       if(panel){if(e.key==="Escape"){e.preventDefault();setPanel(null);}return;}
@@ -245,9 +246,9 @@ export default function Feed({media, position, active=true, preparing=false, err
       </div>
       <label>播放速度<select aria-label="播放速度" value={rate} onChange={e=>setRate(Number(e.target.value))}>{[.5,.75,1,1.25,1.5,2].map(v=><option key={v} value={v}>{v}×{v===1?" · 正常":""}</option>)}</select></label>
       <label>音量<input aria-label="音量" type="range" min="0" max="1" step=".01" value={muted?0:volume} onChange={e=>{setMuted(false);setVolume(Number(e.target.value));}}/></label>
-      <button onClick={()=>{setPanel(null);void togglePip();}}><IPip size={19}/>画中画</button>
-      <button onClick={()=>{setPanel(null);lockControls();}}><ILockF size={18}/>锁定播放控制</button>
-      <details><summary>操作说明</summary><p>{isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "单击显示/隐藏控制 · 双击播放/暂停 · 横滑调整进度 · 长按临时倍速 · 双指缩放画面"}</p></details>
+      {!isTv && <><button onClick={()=>{setPanel(null);void togglePip();}}><IPip size={19}/>画中画</button>
+      <button onClick={()=>{setPanel(null);lockControls();}}><ILockF size={18}/>锁定播放控制</button></>}
+      <details><summary>操作说明</summary><p>{isTv ? "方向键移动 · 确认键选择 · 确认进度条后用左右键快退或快进" : isDesktop ? "空格 播放/暂停 · ← → 快退/快进 · M 静音 · F 全屏 · E 选集" : "单击显示/隐藏控制 · 双击播放/暂停 · 横滑调整进度 · 长按临时倍速 · 双指缩放画面"}</p></details>
       {onBack&&<button onClick={onBack}><IBack size={19}/>退出播放</button>}
     </div> : panels[panel]}
     {panel==="playback"&&media?.playback.subtitles?.some(t=>t.format==="vtt")&&<label className="flex flex-col gap-2 mt-4">字幕<select aria-label="字幕" value={subtitle} onChange={e=>{const n=Number(e.target.value);setSubtitle(n);const v=videoRef.current?.el();if(v)Array.from(v.textTracks).forEach((t,i)=>{t.mode=i===n?"showing":"disabled";});}}><option value={-1}>字幕关闭</option>{media.playback.subtitles.filter(t=>t.format==="vtt").map((t,i)=><option key={t.url} value={i}>{t.label||t.language||`字幕 ${i+1}`}</option>)}</select></label>}
@@ -270,7 +271,7 @@ export default function Feed({media, position, active=true, preparing=false, err
   };
 
   const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (isDesktop || controlsLocked || panel) return;
+    if (!isTouch || controlsLocked || panel) return;
     if (e.touches.length === 2) {
       cancelSingleGesture();
       const t0 = e.touches[0];
@@ -290,7 +291,7 @@ export default function Feed({media, position, active=true, preparing=false, err
   };
 
   const onTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (isDesktop || controlsLocked) return;
+    if (!isTouch || controlsLocked) return;
     if (e.touches.length === 2 && pinchRef.current) {
       const p = pinchRef.current;
       const t0 = e.touches[0];
@@ -325,7 +326,7 @@ export default function Feed({media, position, active=true, preparing=false, err
 
   /* —— 长按 2x（上滑锁定） / 横拖定位 / 单击清屏 / 双击暂停 —— */
   const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (isDesktop || controlsLocked || !active || panel || swipe.locked.current || !e.isPrimary || pinchRef.current || gesture.current || e.button !== 0) return;
+    if (!isTouch || controlsLocked || !active || panel || swipe.locked.current || !e.isPrimary || pinchRef.current || gesture.current || e.button !== 0) return;
     if ((e.target as HTMLElement).closest('button,a,input,select,textarea,[role=dialog]')) return;
     const el = e.currentTarget;
     const span = el.clientWidth || 1;
@@ -545,7 +546,7 @@ export default function Feed({media, position, active=true, preparing=false, err
         {(item?.poster || posterUrl) && <img src={item?.poster || posterUrl} alt=""/>}<strong>{item?.title || (i ? '加载下一条…' : '上一条')}</strong>
       </div>)}
     <div
-      style={{touchAction:!isDesktop&&!panel?'none':undefined,transform:swipe.offset ? 'translate3d(0,' + swipe.offset + 'px,0)' : undefined,transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}
+      style={{touchAction:isTouch&&!panel?'none':undefined,transform:swipe.offset ? 'translate3d(0,' + swipe.offset + 'px,0)' : undefined,transition:swipe.settling?'transform 220ms cubic-bezier(.2,.7,.2,1)':'none'}}
       className={`hg-player-ui mode-${preview ? "preview" : "full"} absolute inset-0 overflow-hidden bg-black player-root ${controlsLocked ? "is-locked" : ""} ${isDesktop ? "player-surface" : ""} ${theater ? "is-theater" : ""} ${!preview && isDesktop && idle && !paused && !panel ? "is-idle" : ""}`}
       onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}
       onPointerDown={onDown} onPointerMove={e => { if (isDesktop) wake(); else onMove(e); }}
@@ -616,7 +617,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                   )}
 
                   {/* 暂停 / 缓冲 / 报错恢复 */}
-                  {paused && !err && (
+                  {paused && !err && (!isTv || preview) && (
                     <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
                       <button aria-label="播放" onClick={()=>videoRef.current?.play()} className="pointer-events-auto w-[66px] h-[66px] rounded-full flex items-center justify-center backdrop-blur-md"
                         style={{ background: "rgba(0,0,0,.55)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.12)" }}>
@@ -641,7 +642,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                   )}
 
                   {/* 移动端：倍速状态 / 锁定提示 */}
-                  {!isDesktop && (!clean || holdSpeed) && (holdSpeed || speedLock || rate !== 1) && (
+                  {isTouch && (!clean || holdSpeed) && (holdSpeed || speedLock || rate !== 1) && (
                     <button
                       onClick={() => {
                         if (speedLock) { setSpeedLock(false); toast("已解除倍速锁定", "info"); }
@@ -750,7 +751,7 @@ export default function Feed({media, position, active=true, preparing=false, err
               )}
 
               {/* 竖屏下观看横屏视频：快捷「放大铺满 / 完整显示 / 全屏横屏」与双指缩放复位胶囊 */}
-              {isActive && !fs && !clean && !isDesktop && ((!preview && isLandscapeVideo) || zoom.scale > 1.05) && (
+              {isActive && !fs && !clean && isTouch && ((!preview && isLandscapeVideo) || zoom.scale > 1.05) && (
                 <div
                   className="absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-2"
                   style={{ top: "64%" }}>
@@ -795,12 +796,12 @@ export default function Feed({media, position, active=true, preparing=false, err
               {preview && !clean && <div className="cinema-hero-controls">
                 <div className="cinema-hero-copy">
                   <div className="hg-preview-heading cinema-source">{onChooseSource
-                    ? <button onClick={onChooseSource} aria-label={`选择首页片源 · ${sourceName}`}>{sourceName}<IChevronDown size={14}/></button>
+                    ? <button onClick={onChooseSource} aria-label={`选择首页片源 · ${sourceName}`} aria-haspopup="dialog">{sourceName}<IChevronDown size={14}/></button>
                     : sourceName || author}</div>
                   <h1><button title="作品详情" aria-label="作品详情" onClick={showDetails}>{title}</button></h1>
                   <p>{[episodeLabel && (/^\d+$/.test(episodeLabel) ? `第 ${episodeLabel} 集` : episodeLabel), episodeCount>0 && `共 ${episodeCount} 集`].filter(Boolean).join(" · ")}</p>
                   <div className="hg-preview-actions cinema-actions">
-                    {mode==="feed" ? onBack && <button onClick={onBack} aria-label="返回" title="返回"><IBack size={20}/></button> : <button className="cinema-play" onClick={onBeginPlayback} aria-label="播放正片" title="播放正片"><IPlayF size={22}/></button>}
+                    {mode==="feed" ? onBack && <button onClick={onBack} aria-label="返回" title="返回"><IBack size={20}/></button> : <button className="cinema-play" onClick={onBeginPlayback} aria-label="播放正片" title="播放正片"><IPlayF size={22}/>{isTv && "播放正片"}</button>}
                     {panels.episodes && (mode==="feed" || episodeCount!==1) && <button onClick={()=>setPanel("episodes")}>选集</button>}
                     <button onClick={()=>setMuted(v=>!v)} aria-label={muted?"取消静音":"静音"} title={muted?"取消静音":"静音"}>{muted?<IVolMute size={19}/>:<IVol size={19}/>}</button>
                     {onFavorite && <button onClick={onFavorite} aria-label={favorite?"取消本地收藏":"本地收藏"} aria-pressed={favorite} title={favorite?"取消本地收藏":"本地收藏"}>{favorite?<IHeartF size={19}/>:<IHeart size={19}/>}</button>}
@@ -811,13 +812,13 @@ export default function Feed({media, position, active=true, preparing=false, err
                   {(mode==="feed"||onPrevious) && <button disabled={!onPrevious} aria-label="上一个" title={mode==="feed"?"上一条":"上一部"} onClick={()=>go(-1)}><IBack size={18}/></button>}
                   {(mode==="feed"||onNext) && <button disabled={!onNext} aria-label="下一个" title={mode==="feed"?"下一条":"下一部"} onClick={()=>go(1)}>{mode==="feed"?"下一条":"下一部"}<IChevR size={18}/></button>}
                 </div>}
-                <div className="hg-preview-footer cinema-seek"><input aria-label="预览进度" type="range" min={0} max={duration||1} step=".1" disabled={!duration} value={Math.min(time,duration||1)} onChange={e=>{videoRef.current?.seek(Number(e.target.value));setTime(Number(e.target.value));}} style={{"--progress":`${barProgress*100}%`} as React.CSSProperties}/></div>
+                <div className="hg-preview-footer cinema-seek"><input aria-label="预览进度" type="range" min={0} max={duration||1} step=".1" data-tv-step={isTv ? 5 : undefined} disabled={!duration} value={Math.min(time,duration||1)} onChange={e=>{videoRef.current?.seek(Number(e.target.value));setTime(Number(e.target.value));}} style={{"--progress":`${barProgress*100}%`} as React.CSSProperties}/></div>
               </div>}
               {!preview && !clean && !fs && !controlsLocked && (title || onBack) && <header className="hg-watch-heading"
                 onMouseDown={e=>{if(isDesktop&&e.button===0&&!(e.target as HTMLElement).closest("button,input,select,a")){e.preventDefault();const win=getCurrentWindow();void (e.detail===2?win.toggleMaximize():win.startDragging()).catch(()=>{});}}}>
                 {onBack&&<button aria-label="返回" onClick={onBack}><IBack size={22}/></button>}
                 <div className="hg-watch-title"><h1>{title}</h1><p>{episodeLabel ? `${/^第/.test(episodeLabel)?episodeLabel:`第 ${episodeLabel} 集`}${episodeCount?` / 共 ${episodeCount} 集`:""}` : author}{qualityLabel ? ` · ${qualityLabel}` : ""}</p></div>
-                {!isDesktop&&<><button aria-label={muted?"取消静音":"静音"} onClick={()=>setMuted(v=>!v)}>{muted?<IVolMute size={23}/>:<IVol size={23}/>}</button>{panels.episodes&&<button aria-label="选集" onClick={()=>setPanel("episodes")}><IList size={24}/></button>}<button aria-label="更多" onClick={()=>setPanel("more")}><IMore size={24}/></button></>}
+                  {!isDesktop&&!isTv&&<><button aria-label={muted?"取消静音":"静音"} onClick={()=>setMuted(v=>!v)}>{muted?<IVolMute size={23}/>:<IVol size={23}/>}</button>{panels.episodes&&<button aria-label="选集" onClick={()=>setPanel("episodes")}><IList size={24}/></button>}<button aria-label="更多" onClick={()=>setPanel("more")}><IMore size={24}/></button></>}
                 {isDesktop&&store.watching&&<PlaybackWindowActions/>}
               </header>}
             </section>
@@ -846,11 +847,11 @@ export default function Feed({media, position, active=true, preparing=false, err
           onTheater={undefined}
           onFullscreen={isDesktop ? toggleFull : enterFs}
           onNext={onNextEpisode} onPrevious={onPreviousEpisode}
-          mobile={!isDesktop} onEpisodes={panels.episodes?()=>setPanel("episodes"):undefined} onMore={()=>setPanel("more")}
+            mobile={isTouch} onEpisodes={panels.episodes?()=>setPanel("episodes"):undefined} onMore={()=>setPanel("more")}
         />
       )}
 
-      {isDesktop ? <aside aria-labelledby={panel ? panelTitle : undefined} aria-hidden={!panel} className={`desktop-dock-panel ${panel ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></aside> : <Sheet open={!!panel && active} z="z-[60]" onClose={() => setPanel(null)}><div role="dialog" aria-modal="true" aria-labelledby={panelTitle} aria-hidden={!panel} className="hg-player-sheet flex flex-col">{panelContent}</div></Sheet>}
+      {isTv ? panel && active && <aside className="hg-tv-player-panel" role="dialog" aria-modal="true" aria-labelledby={panelTitle}>{panelContent}</aside> : isDesktop ? <aside aria-labelledby={panel ? panelTitle : undefined} aria-hidden={!panel} className={`desktop-dock-panel ${panel ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></aside> : <Sheet open={!!panel && active} z="z-[60]" onClose={() => setPanel(null)}><div role="dialog" aria-modal="true" aria-labelledby={panelTitle} aria-hidden={!panel} className="hg-player-sheet flex flex-col">{panelContent}</div></Sheet>}
       </div>
       {hint&&<div role="status" className="absolute top-1/3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-black/70 text-white text-xs pointer-events-none">{hint}</div>}
       {controlsLocked && <PlaybackLock active={active} onUnlock={() => { setControlsLocked(false); wake(); }} />}

@@ -199,7 +199,14 @@
   .mode-full .desktop-control-row{gap:0}
   .mode-full .player-volume-slider{display:none}
 }
-@media(prefers-reduced-motion:no-preference){.hg-detail-sheet[open]{animation:hg-detail-enter .22s ease-out}.hg-watch-heading,.hg-preview-copy,.hg-preview-footer{animation:hg-content-enter .22s ease-out}@keyframes hg-detail-enter{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:translateY(0)}}@keyframes hg-content-enter{from{opacity:0}to{opacity:1}}}
+.hg-detail-exit{position:fixed;inset:0;z-index:80;pointer-events:none}
+.hg-detail-exit-scrim{position:absolute;inset:0;background:#0009;backdrop-filter:blur(5px)}
+.hg-detail-exit .hg-detail-exit-panel{inset:auto;margin:0}
+@media(prefers-reduced-motion:no-preference){
+  .hg-detail-sheet[data-motion="enter"]::backdrop{animation:hg-content-enter var(--hg-dialog-enter) cubic-bezier(.23,1,.32,1)}
+  .hg-watch-heading,.hg-preview-copy,.hg-preview-footer{animation:hg-content-enter .22s ease-out}
+  @keyframes hg-content-enter{from{opacity:0}to{opacity:1}}
+}
 
 /* Desktop-only preview refinement: preserve mobile sizing and centering. */
 .plat-windows .mode-preview video,.plat-macos .mode-preview video,.plat-linux .mode-preview video{object-position:center}

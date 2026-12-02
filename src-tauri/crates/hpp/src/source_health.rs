@@ -1,11 +1,16 @@
 use super::{IndexEntry, PluginManager};
-use crate::{store, PluginError, Result};
+use crate::{media::PlaybackSelection, store, PluginError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet, VecDeque},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum State {
     Available,
@@ -20,6 +25,17 @@ pub struct SourceCheck {
     checked_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    #[serde(default)]
+    evidence: Vec<Evidence>,
+    #[serde(default)]
+    needs_query: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Evidence {
+    label: String,
+    message: String,
+    ok: bool,
 }
 
 #[derive(Serialize)]
@@ -31,11 +47,28 @@ pub struct SourceCheckUpdate {
 
 #[derive(Deserialize, Serialize)]
 struct Record {
+    #[serde(default)]
+    version: u8,
     fingerprint: String,
     check: SourceCheck,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AvailabilityChange {
+    Invalid,
+    Restore,
+    Undo,
+}
+
+#[derive(Deserialize)]
+pub struct SourceTarget {
+    id: String,
+    revision: String,
+}
+
 const FILE: &str = "source-check.json";
+const CHECK_VERSION: u8 = 1;
 
 pub(super) struct SavedCheck {
     code_hash: [u8; 32],
@@ -66,12 +99,18 @@ impl SavedCheck {
     pub(super) fn current(&self, entry: &IndexEntry) -> Option<SourceCheck> {
         self.record
             .as_ref()
-            .filter(|record| record.fingerprint == self.fingerprint(entry))
+            .filter(|record| {
+                record.version == CHECK_VERSION && record.fingerprint == self.fingerprint(entry)
+            })
             .map(|record| record.check.clone())
     }
 
     fn save(&mut self, dir: &Path, fingerprint: String, check: SourceCheck) -> Result<()> {
-        let record = Record { fingerprint, check };
+        let record = Record {
+            version: CHECK_VERSION,
+            fingerprint,
+            check,
+        };
         let bytes = serde_json::to_vec(&record)
             .map_err(|_| PluginError::internal("无法保存来源检测结果"))?;
         store::atomic_write(&dir.join(FILE), &bytes)?;
@@ -80,91 +119,251 @@ impl SavedCheck {
     }
 }
 
-fn has_items(page: &Value) -> bool {
-    page["items"]
-        .as_array()
-        .is_some_and(|items| !items.is_empty())
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Content {
+    Video,
+    Home,
+    Feed,
+    Live,
+    Article,
 }
 
-fn definitive(error: &PluginError) -> bool {
+struct Samples {
+    entries: Vec<(String, Result<()>, bool)>,
+    items: HashSet<(Content, String)>,
+    needs_query: bool,
+}
+
+fn http_status(error: &PluginError) -> Option<u64> {
+    error
+        .details
+        .as_ref()
+        .and_then(|details| details["status"].as_u64())
+}
+
+fn definite(error: &PluginError, content: bool) -> bool {
+    let status = http_status(error);
     error.code == "UPSTREAM_CHANGED"
+        || (content && error.code == "NOT_FOUND")
         || (error.code == "UPSTREAM_ERROR"
-            && error
-                .details
-                .as_ref()
-                .and_then(|details| details["status"].as_u64())
-                == Some(410))
+            && (status == Some(410) || (content && status == Some(404))))
 }
 
-fn evaluate(samples: Vec<Result<bool>>) -> Result<SourceCheck> {
-    let (state, reason) = if samples.iter().any(|sample| matches!(sample, Ok(true))) {
-        (State::Available, None)
-    } else if let Some(error) = samples
-        .iter()
-        .filter_map(|sample| sample.as_ref().err())
-        .find(|error| error.code == "CANCELLED")
-    {
-        return Err(error.clone());
-    } else if let Some(error) = samples
-        .iter()
-        .filter_map(|sample| sample.as_ref().err())
-        .find(|error| !definitive(error))
-    {
-        (State::Review, Some(error.message.clone()))
-    } else if samples.is_empty() || samples.iter().any(|sample| matches!(sample, Ok(false))) {
-        (
-            State::Review,
-            Some(
-                if samples.is_empty() {
-                    "来源未提供可抽样的内容列表"
-                } else {
-                    "抽样未返回内容"
+fn inconclusive(message: &str) -> PluginError {
+    PluginError::new("UNSUPPORTED", message)
+}
+
+impl Samples {
+    fn result(self) -> Result<SourceCheck> {
+        if let Some(error) = self
+            .entries
+            .iter()
+            .filter_map(|(_, r, _)| r.as_ref().err())
+            .find(|e| e.code == "CANCELLED")
+        {
+            return Err(error.clone());
+        }
+        let passed = self.entries.iter().any(|(_, r, _)| r.is_ok());
+        let uncertain = self.entries.iter().find_map(|(_, r, content)| {
+            r.as_ref().err().filter(|error| !definite(error, *content))
+        });
+        let (state, reason) = if passed {
+            (State::Available, None)
+        } else if let Some(error) = uncertain {
+            (State::Review, Some(error.message.clone()))
+        } else if self.entries.is_empty() || self.items.len() == 1 {
+            (
+                State::Review,
+                Some(
+                    if self.items.is_empty() {
+                        "没有可验证的内容样本"
+                    } else {
+                        "只有一个失败的内容样本，无法判断整个片源"
+                    }
+                    .into(),
+                ),
+            )
+        } else {
+            (
+                State::Unavailable,
+                self.entries
+                    .first()
+                    .and_then(|(_, r, _)| r.as_ref().err())
+                    .map(|error| error.message.clone()),
+            )
+        };
+        let evidence = self
+            .entries
+            .into_iter()
+            .map(|(label, result, _)| {
+                let ok = result.is_ok();
+                Evidence {
+                    label,
+                    message: result.err().map_or_else(
+                        || "抽查通过".into(),
+                        |error| error.message.chars().take(240).collect(),
+                    ),
+                    ok,
                 }
-                .into(),
-            ),
-        )
-    } else {
-        (
-            State::Unavailable,
-            samples
-                .into_iter()
-                .find_map(|sample| sample.err().map(|error| error.message)),
-        )
-    };
-    Ok(SourceCheck {
-        state,
-        checked_at: store::now(),
-        reason: reason.map(|message| message.chars().take(240).collect()),
-    })
+            })
+            .collect();
+        Ok(SourceCheck {
+            state,
+            checked_at: store::now(),
+            reason: reason.map(|text| text.chars().take(240).collect()),
+            evidence,
+            needs_query: self.needs_query,
+        })
+    }
+
+    async fn page(
+        &mut self,
+        manager: &Arc<PluginManager>,
+        id: &str,
+        request_id: &str,
+        label: &str,
+        kind: Content,
+        page: Result<Value>,
+    ) -> bool {
+        let page = match page {
+            Ok(page) => page,
+            Err(error) => {
+                self.entries.push((label.into(), Err(error), false));
+                return false;
+            }
+        };
+        let items = page["items"].as_array().unwrap();
+        let items = if matches!(kind, Content::Home) {
+            items
+                .iter()
+                .flat_map(|section| section["items"].as_array().unwrap().iter())
+                .collect::<Vec<_>>()
+        } else {
+            items.iter().collect()
+        };
+        if items.is_empty() {
+            self.entries
+                .push((label.into(), Err(inconclusive("列表没有返回样本")), false));
+        }
+        let identity = match kind {
+            Content::Home | Content::Feed => Content::Video,
+            _ => kind,
+        };
+        for item in items.into_iter().take(2) {
+            if self.items.len() == 3 {
+                break;
+            }
+            let item_id = item["id"].as_str().unwrap();
+            if !self.items.insert((identity, item_id.into())) {
+                continue;
+            }
+            let title = item.get("title").unwrap_or(&item["name"]).as_str().unwrap();
+            let result = manager.probe_content(id, kind, item, request_id).await;
+            let passed = result.is_ok();
+            self.entries.push((title.into(), result, true));
+            if passed {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 impl PluginManager {
-    pub async fn check_source(&self, id: &str, request_id: &str) -> Result<SourceCheckUpdate> {
-        let operation = self.distribution.begin(request_id)?;
-        let plugin = self.get(id).await?;
-        let (revision, methods, load_error) = {
+    pub async fn set_source_availability(
+        &self,
+        mode: AvailabilityChange,
+        targets: Vec<SourceTarget>,
+    ) -> Result<()> {
+        if targets.is_empty() {
+            return Err(PluginError::invalid("请选择要修改的片源"));
+        }
+        let _mutation = self.mutation.lock().await;
+        let mut entries = BTreeMap::new();
+        for target in targets {
+            let plugin = self.get(&target.id).await?;
             let p = plugin.lock().await;
+            if p.revision != target.revision
+                || !p.entry.effective_enabled()
+                || p.entry.meta.kind == "resolver"
+            {
+                return Err(PluginError::invalid("片源已变化，请刷新插件列表"));
+            }
+            let invalid = matches!(mode, AvailabilityChange::Invalid);
+            if p.entry.source_invalid == invalid {
+                continue;
+            }
+            let expected = match mode {
+                AvailabilityChange::Restore => State::Available,
+                AvailabilityChange::Invalid | AvailabilityChange::Undo => State::Unavailable,
+            };
+            if !p
+                .source_health
+                .current(&p.entry)
+                .is_some_and(|check| check.state == expected)
+            {
+                return Err(PluginError::invalid(
+                    "片源检测结果已变化，请重新检测后再操作",
+                ));
+            }
+            entries.insert(
+                target.id,
+                IndexEntry {
+                    source_invalid: invalid,
+                    ..p.entry.clone()
+                },
+            );
+        }
+        self.commit_entries(entries).await
+    }
+
+    pub async fn check_source(
+        self: &Arc<Self>,
+        id: &str,
+        request_id: &str,
+        query: Option<&str>,
+    ) -> Result<SourceCheckUpdate> {
+        let operation = self.distribution.begin(request_id)?;
+        let query = query.map(str::trim).filter(|value| !value.is_empty());
+        if query.is_some_and(|value| value.chars().count() > 200) {
+            return Err(PluginError::invalid("检测片名不能超过 200 字"));
+        }
+        let (revision, methods, load_error) = {
+            let plugin = self.get(id).await?;
+            let mut p = plugin.lock().await;
             if !p.entry.effective_enabled() || p.entry.meta.kind == "resolver" {
-                return Err(PluginError::invalid("只能检测已启用的内容源"));
+                return Err(PluginError::invalid("只能检测未禁用的内容源"));
+            }
+            tokio::select! {
+                biased;
+                _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
+                _ = self.initialize_if_needed(&mut p) => {}
             }
             let info = Self::info(&p);
             (info.revision, info.methods, info.error)
         };
-        let sampling = async {
-            if let Some(error) = load_error {
-                vec![Err(error)]
-            } else {
-                self.sample_source(id, request_id, &methods).await
-            }
+        let mut samples = Samples {
+            entries: vec![],
+            items: HashSet::new(),
+            needs_query: false,
         };
-        let samples = tokio::select! {
-            biased;
-            _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
-            result = tokio::time::timeout(Duration::from_secs(12), sampling) => {
-                result.unwrap_or_else(|_| vec![Err(PluginError::timeout())])
+        if let Some(error) = load_error {
+            samples
+                .entries
+                .push(("来源初始化".into(), Err(error), false));
+        } else {
+            tokio::select! {
+                biased;
+                _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
+                result = tokio::time::timeout(Duration::from_secs(24),
+                    self.sample_source(id, request_id, &methods, query, &mut samples)) => {
+                    if result.is_err() {
+                        samples.entries.push(("检测预算".into(), Err(PluginError::timeout()), false));
+                    }
+                }
             }
-        };
-        let check = evaluate(samples)?;
+        }
+        let check = samples.result()?;
         let _mutation = self.mutation.lock().await;
         let mut p = self.get(id).await?.lock_owned().await;
         if p.revision != revision || !p.entry.effective_enabled() || operation.cancel.is_cancelled()
@@ -178,69 +377,258 @@ impl PluginManager {
     }
 
     async fn sample_source(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         request_id: &str,
         methods: &[String],
-    ) -> Vec<Result<bool>> {
+        query: Option<&str>,
+        samples: &mut Samples,
+    ) {
         let call = |method, args| self.call(id, method, args, request_id.to_owned());
-        let has = |method| methods.iter().any(|name| name == method);
-        let mut samples = Vec::new();
+        let has = |method: &str| methods.iter().any(|name| name == method);
         if has("catalog.getCategories") {
             match call("catalog.getCategories", json!({})).await {
                 Ok(tree) => {
-                    let sample_categories = tree
+                    let categories = tree
                         .as_array()
                         .unwrap()
                         .iter()
                         .flat_map(|category| {
                             category["children"]
                                 .as_array()
-                                .filter(|children| !children.is_empty())
+                                .filter(|items| !items.is_empty())
                                 .map(Vec::as_slice)
                                 .unwrap_or_else(|| std::slice::from_ref(category))
                         })
                         .take(2);
-                    for category in sample_categories {
-                        let sample = call(
-                            "catalog.list",
-                            json!({"categoryId":category["id"],"limit":1}),
-                        )
-                        .await
-                        .map(|page| has_items(&page));
-                        if matches!(&sample, Ok(true)) {
-                            return vec![sample];
+                    for cat in categories {
+                        let page =
+                            call("catalog.list", json!({"categoryId":cat["id"],"limit":2})).await;
+                        if samples
+                            .page(
+                                self,
+                                id,
+                                request_id,
+                                cat["label"].as_str().unwrap(),
+                                Content::Video,
+                                page,
+                            )
+                            .await
+                        {
+                            return;
                         }
-                        samples.push(sample);
-                    }
-                    if samples.is_empty() {
-                        samples.push(Ok(false));
                     }
                 }
-                Err(error) => samples.push(Err(error)),
+                Err(error) => samples.entries.push(("分类目录".into(), Err(error), false)),
             }
         }
-        for method in [
-            "home.getSections",
-            "feed.list",
-            "live.listChannels",
-            "articles.list",
-        ]
-        .into_iter()
-        .filter(|method| has(*method))
+        for (method, label, kind) in [
+            ("home.getSections", "推荐分区", Content::Home),
+            ("feed.list", "信息流", Content::Feed),
+            ("live.listChannels", "直播频道", Content::Live),
+            ("articles.list", "图文列表", Content::Article),
+        ] {
+            if samples.items.len() == 3 {
+                return;
+            }
+            if !has(method) {
+                continue;
+            }
+            let page = call(method, json!({"limit":2})).await;
+            if samples.page(self, id, request_id, label, kind, page).await {
+                return;
+            }
+        }
+        if let Some(query) = query.filter(|_| has("search.search") && samples.items.len() < 3) {
+            samples.needs_query = true;
+            let page = call("search.search", json!({"query":query,"limit":2})).await;
+            samples
+                .page(self, id, request_id, "搜索", Content::Video, page)
+                .await;
+        } else if has("search.search")
+            && samples.items.is_empty()
+            && samples.entries.iter().all(|(_, result, _)| {
+                result
+                    .as_ref()
+                    .is_err_and(|e| definite(e, false) || e.code == "UNSUPPORTED")
+            })
+            && (samples.entries.len() < 2
+                || samples.entries.iter().any(|(_, result, _)| {
+                    result
+                        .as_ref()
+                        .is_err_and(|error| http_status(error) != Some(410))
+                }))
         {
-            let sample = call(method, json!({"limit":1})).await.map(|page| {
-                if method == "home.getSections" {
-                    page["items"].as_array().unwrap().iter().any(has_items)
-                } else {
-                    has_items(&page)
-                }
-            });
-            if matches!(&sample, Ok(true)) {
-                return vec![sample];
-            }
-            samples.push(sample);
+            samples.needs_query = true;
+            samples.entries.push((
+                "搜索抽样".into(),
+                Err(inconclusive("请在片源详情输入已知片名以检测搜索入口")),
+                false,
+            ));
         }
-        samples
     }
+
+    async fn probe_content(
+        self: &Arc<Self>,
+        id: &str,
+        kind: Content,
+        item: &Value,
+        request_id: &str,
+    ) -> Result<()> {
+        let item_id = &item["id"];
+        if matches!(kind, Content::Article) {
+            self.call(
+                id,
+                "articles.getDetail",
+                json!({"id":item_id}),
+                request_id.into(),
+            )
+            .await?;
+            return Ok(());
+        }
+        if matches!(kind, Content::Live) {
+            return self
+                .probe_options(
+                    id,
+                    "live.resolve",
+                    json!({"channelId":item_id,"reason":"preload"}),
+                )
+                .await;
+        }
+        if matches!(kind, Content::Feed) && !item["entryEpisodeId"].is_null() {
+            return self.probe_options(id, "media.resolvePlayback",
+                json!({"mediaId":item_id,"episodeId":item["entryEpisodeId"],"reason":"preload"})).await;
+        }
+        let detail = self
+            .call(
+                id,
+                "media.getDetail",
+                json!({"id":item_id}),
+                request_id.into(),
+            )
+            .await?;
+        let playlists = detail["playlists"].as_array().unwrap();
+        let mut results = Vec::new();
+        for playlist in playlists.iter().take(2) {
+            let playlist_id = &playlist["id"];
+            let mut episodes = playlist["episodes"].clone();
+            if episodes.as_array().unwrap().is_empty() && playlist["next"].as_str().is_some() {
+                match self.call(id, "media.listEpisodes", json!({
+                    "mediaId":item_id,"playlistId":playlist_id,"cursor":playlist["next"],"limit":2
+                }), request_id.into()).await {
+                    Ok(page) => episodes = page["items"].clone(),
+                    Err(error) => { results.push(error); continue; }
+                }
+            }
+            let Some(episode) = episodes
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|episode| episode["locked"] != true)
+            else {
+                results.push(inconclusive("样本没有可验证的分集"));
+                continue;
+            };
+            match self.probe_options(id, "media.resolvePlayback", json!({
+                "mediaId":item_id, "playlistId":playlist_id,"episodeId":episode["id"],"reason":"preload"
+            })).await {
+                Ok(()) => return Ok(()),
+                Err(error) => results.push(error),
+            }
+        }
+        if playlists.len() > 2 {
+            return Err(inconclusive("还有未抽查的播放列表"));
+        }
+        Err(representative_error(results))
+    }
+
+    async fn probe_options(self: &Arc<Self>, id: &str, method: &str, args: Value) -> Result<()> {
+        let mut options = VecDeque::from([(None::<String>, 0)]);
+        let mut results = Vec::new();
+        let mut has_unchecked = false;
+        while let Some((server, stream_index)) = options.pop_front() {
+            let mut args = args.clone();
+            if let Some(server) = &server {
+                args["serverId"] = json!(server);
+            }
+            let result = self
+                .prepare_content_selected(
+                    id,
+                    method,
+                    args,
+                    PlaybackSelection {
+                        stream_index,
+                        ..Default::default()
+                    },
+                    uuid::Uuid::new_v4().to_string(),
+                )
+                .await;
+            let choices = match &result {
+                Ok(prepared) => Some(&prepared.choices),
+                Err(error) => error.playback_choices.as_ref(),
+            };
+            if let Some(choices) = choices {
+                let streams = choices["source"]["streams"].as_array().map_or(0, Vec::len);
+                if stream_index == 0 {
+                    options.extend((1..streams.min(3)).map(|index| (server.clone(), index)));
+                }
+                has_unchecked |= streams > 3
+                    || choices["resolver"]["streams"]
+                        .as_array()
+                        .is_some_and(|streams| streams.len() > 1)
+                    || choices["resolver"]["servers"]
+                        .as_array()
+                        .is_some_and(|servers| servers.len() > 1);
+                if results.is_empty() {
+                    let default = choices["source"]["serverId"].as_str();
+                    if let Some(servers) = choices["source"]["servers"].as_array() {
+                        options.extend(
+                            servers
+                                .iter()
+                                .filter_map(|server| server["id"].as_str())
+                                .filter(|server| Some(*server) != default)
+                                .map(|server| (Some(server.into()), 0)),
+                        );
+                    }
+                }
+            }
+            let result = match result {
+                Ok(prepared) => self.probe_prepared(&prepared).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "CANCELLED"
+                            | "AUTH_REQUIRED"
+                            | "AUTH_EXPIRED"
+                            | "CONTENT_LOCKED"
+                            | "RATE_LIMITED"
+                    ) || matches!(http_status(&error), Some(401 | 403 | 429 | 503)) =>
+                {
+                    return Err(error)
+                }
+                Err(error) => results.push(error),
+            }
+            if results.len() == 3 {
+                break;
+            }
+        }
+        if has_unchecked || !options.is_empty() {
+            return Err(inconclusive("还有未抽查的播放线路"));
+        }
+        Err(representative_error(results))
+    }
+}
+
+fn representative_error(errors: Vec<PluginError>) -> PluginError {
+    errors
+        .iter()
+        .find(|error| error.code == "CANCELLED")
+        .or_else(|| errors.iter().find(|error| !definite(error, true)))
+        .cloned()
+        .or_else(|| errors.into_iter().next())
+        .unwrap_or_else(|| inconclusive("没有可验证的播放样本"))
 }

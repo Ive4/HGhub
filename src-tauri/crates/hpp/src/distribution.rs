@@ -1,6 +1,7 @@
 //! Distribution is a host operation. Downloads never inherit a plugin's credentials.
 use super::*;
 use crate::{kazumi, tvbox};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -11,6 +12,12 @@ const MANIFEST_LIMIT: usize = 1024 * 1024;
 const TVBOX_LIMIT: usize = 4 * 1024 * 1024;
 const MANIFEST_ENTRIES: usize = 500;
 const TVBOX_ENTRIES: usize = 2000;
+const PASTED_CONTENT: &str = "粘贴的内容";
+
+pub(crate) enum ImportInput {
+    Locations(Vec<String>),
+    Content(String),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -21,6 +28,14 @@ pub enum ImportKind {
 }
 
 impl ImportKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Hpp => "HGhub 插件",
+            Self::TvBox => "TVBox 配置",
+            Self::Kazumi => kazumi::LABEL,
+        }
+    }
+
     fn document_limit(self) -> usize {
         match self {
             Self::Hpp | Self::Kazumi => JS_LIMIT,
@@ -74,6 +89,8 @@ pub struct ImportItem {
     pub source: String,
     pub installed_version: Option<String>,
     pub error: Option<PluginError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ImportKind>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,6 +244,7 @@ impl Distribution {
 struct Document {
     text: String,
     final_location: String,
+    byte_len: usize,
 }
 fn remote(location: &str) -> bool {
     location.split_once(':').is_some_and(|(scheme, _)| {
@@ -237,6 +255,46 @@ enum ImportList {
     Manifest(Value),
     TvBox(Value),
     Kazumi(Vec<Value>),
+}
+
+fn kazumi_share(value: &str) -> bool {
+    value.trim_start().split_once(':')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case(kazumi::KIND))
+}
+
+fn detect_kind(text: &str) -> Result<ImportKind> {
+    let text = text.trim_start();
+    if kazumi_share(text) {
+        return Ok(ImportKind::Kazumi);
+    }
+    if text.starts_with('<') || text.is_empty() {
+        return Err(PluginError::invalid("未识别到可导入的内容，请检查地址是否指向插件或配置文件"));
+    }
+    if !text.starts_with(['{', '[']) {
+        // The normal HPP metadata reader verifies module exports and limits.
+        return Ok(ImportKind::Hpp);
+    }
+    let value: Value = serde_json::from_str(text)
+        .map_err(|error| PluginError::invalid(format!("读取失败，JSON 格式有误：{error}")))?;
+    let mut kinds = Vec::new();
+    if value["plugins"].is_array() {
+        kinds.push(ImportKind::Hpp);
+    }
+    if value["sites"].is_array() {
+        kinds.push(ImportKind::TvBox);
+    }
+    let entries = value.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(&value));
+    if entries.iter().any(|entry| {
+        entry["name"].is_string() && entry.get("version").is_some()
+            && (entry["baseURL"].is_string() || entry.get("lastUpdate").is_some())
+    }) {
+        kinds.push(ImportKind::Kazumi);
+    }
+    match kinds.as_slice() {
+        [kind] => Ok(*kind),
+        [] => Err(PluginError::invalid("无法识别来源类型，请检查内容，或选择已知的类型重新读取")),
+        _ => Err(PluginError::invalid("内容符合多种格式，请手动选择来源类型后重新读取")),
+    }
 }
 
 fn import_list(text: &str, kind: ImportKind) -> Result<Option<ImportList>> {
@@ -296,6 +354,9 @@ fn resolve_entry(
     if remote(reference) {
         return Ok(reference.into());
     }
+    if matches!(base, PASTED_CONTENT | kazumi::PASTED) {
+        return Err(PluginError::invalid("此条目使用相对地址，请读取列表原始地址或文件"));
+    }
     if base.starts_with("content://") {
         return reader
             .ok_or_else(|| PluginError::new("UNSUPPORTED", "当前宿主不支持目录授权"))?
@@ -323,20 +384,21 @@ impl PluginManager {
     async fn load_document(
         &self,
         location: &str,
-        kind: ImportKind,
+        kind: Option<ImportKind>,
         cancel: &CancellationToken,
     ) -> Result<Document> {
         if cancel.is_cancelled() {
             return Err(PluginError::cancelled());
         }
-        let limit = kind.document_limit();
-        if kind == ImportKind::Kazumi && kazumi::is_paste(location) {
-            if location.len() > limit {
+        let limit = kind.map_or(TVBOX_LIMIT, ImportKind::document_limit);
+        if (kind == Some(ImportKind::Kazumi) && kazumi::is_paste(location)) || (kind.is_none() && kazumi_share(location)) {
+            if location.len() > JS_LIMIT {
                 return Err(PluginError::invalid("Kazumi 规则超过 2 MiB"));
             }
             return Ok(Document {
                 text: location.into(),
                 final_location: kazumi::PASTED.into(),
+                byte_len: location.len(),
             });
         }
         let (bytes, final_location) = if remote(location) {
@@ -375,17 +437,14 @@ impl PluginManager {
                 .read_to_end(&mut bytes)?;
             (bytes, path.to_string_lossy().into_owned())
         };
-        let name = match kind {
-            ImportKind::Hpp => "插件文件",
-            ImportKind::TvBox => "TVBox 配置",
-            ImportKind::Kazumi => kazumi::LABEL,
-        };
+        let name = kind.map_or("来源文件", ImportKind::label);
         if bytes.len() > limit {
             return Err(PluginError::invalid(format!(
                 "{name}超过 {} MiB",
                 limit / (1024 * 1024)
             )));
         }
+        let byte_len = bytes.len();
         let text = String::from_utf8(bytes)
             .map_err(|_| PluginError::invalid(format!("{name}必须为 UTF-8")))?;
         let text = match text.strip_prefix('\u{feff}') {
@@ -395,6 +454,7 @@ impl PluginManager {
         Ok(Document {
             text,
             final_location,
+            byte_len,
         })
     }
     pub(super) async fn inspect_document(code: &str) -> Result<Meta> {
@@ -470,11 +530,12 @@ impl PluginManager {
                         source: source.clone(),
                         error,
                         installed_version,
+                        kind: Some(ImportKind::Hpp),
                     },
                     origin: PluginOrigin {
                         kind: "manifest".into(),
                         location: source,
-                        manifest: Some(location.into()),
+                        manifest: (location != PASTED_CONTENT).then(|| location.into()),
                         manifest_name: list["name"].as_str().map(String::from),
                     },
                     code: None,
@@ -504,9 +565,10 @@ impl PluginManager {
                     source: location.into(),
                     installed_version,
                     error: None,
+                    kind: Some(ImportKind::Hpp),
                 },
                 origin: PluginOrigin {
-                    kind: if remote(location) { "url" } else { "file" }.into(),
+                    kind: if remote(location) { "url" } else if location == PASTED_CONTENT { "paste" } else { "file" }.into(),
                     location: location.into(),
                     manifest: None,
                     manifest_name: None,
@@ -567,6 +629,7 @@ impl PluginManager {
                     source: String::new(),
                     installed_version: None,
                     error: None,
+                    kind: Some(ImportKind::TvBox),
                 },
                 origin: PluginOrigin {
                     kind: tvbox::Origin::Feed.kind().into(),
@@ -667,6 +730,7 @@ impl PluginManager {
                     source: location.into(),
                     installed_version: None,
                     error: None,
+                    kind: Some(ImportKind::Kazumi),
                 },
                 origin: PluginOrigin {
                     kind: kazumi::KIND.into(),
@@ -733,12 +797,12 @@ impl PluginManager {
         }
         if candidate.origin.kind != kazumi::KIND {
             return Ok(self
-                .load_document(&candidate.origin.location, ImportKind::Hpp, cancel)
+                .load_document(&candidate.origin.location, Some(ImportKind::Hpp), cancel)
                 .await?
                 .text);
         }
         let document = self
-            .load_document(&candidate.origin.location, ImportKind::Kazumi, cancel)
+            .load_document(&candidate.origin.location, Some(ImportKind::Kazumi), cancel)
             .await?;
         let mut rule: Value = serde_json::from_str(&document.text)
             .map_err(|e| PluginError::invalid(format!("Kazumi 规则 JSON 无效：{e}")))?;
@@ -767,24 +831,65 @@ impl PluginManager {
         locations: Vec<String>,
         request_id: &str,
     ) -> Result<ImportPreview> {
+        self.preview_input(Some(kind), ImportInput::Locations(locations), request_id).await
+    }
+
+    pub(crate) async fn preview_input(
+        &self,
+        mode: Option<ImportKind>,
+        input: ImportInput,
+        request_id: &str,
+    ) -> Result<ImportPreview> {
+        let (locations, pasted) = match input {
+            ImportInput::Locations(locations) => (locations, false),
+            ImportInput::Content(content) => (vec![content], true),
+        };
         if locations.is_empty() || locations.len() > 500 {
             return Err(PluginError::invalid("一次选择 1 至 500 个文件或地址"));
         }
         let op = self.distribution.begin(request_id)?;
-        let mut name = match kind {
-            ImportKind::Hpp => "导入插件",
-            ImportKind::TvBox => "导入 TVBox 源",
-            ImportKind::Kazumi => "导入 Kazumi 规则",
-        }
-        .to_owned();
+        let mut name = "读取预览".to_owned();
         let mut description = String::new();
         let mut items = vec![];
         let mut subscriptions = vec![];
         let single = locations.len() == 1;
+        let entry_limit = mode.map_or(TVBOX_ENTRIES, ImportKind::entry_limit);
         for location in locations {
             let result: Result<_> = async {
-                let document = self.load_document(&location, kind, &op.cancel).await?;
-                let location = if remote(&location) {
+                if op.cancel.is_cancelled() {
+                    return Err(PluginError::cancelled());
+                }
+                let document = if pasted {
+                    if location.len() > mode.map_or(TVBOX_LIMIT, ImportKind::document_limit) {
+                        return Err(PluginError::invalid("粘贴的内容超过读取大小上限"));
+                    }
+                    Document {
+                        text: location.trim().trim_start_matches('\u{feff}').into(),
+                        byte_len: location.len(),
+                        final_location: PASTED_CONTENT.into(),
+                    }
+                } else {
+                    self.load_document(&location, mode, &op.cancel).await?
+                };
+                let kind = match mode {
+                    Some(kind) => kind,
+                    None => detect_kind(&document.text)?,
+                };
+                if document.byte_len > kind.document_limit() {
+                    return Err(PluginError::invalid(format!(
+                        "{}超过 {} MiB", kind.label(), kind.document_limit() / (1024 * 1024)
+                    )));
+                }
+                let location = if pasted {
+                    match kind {
+                        ImportKind::Hpp => PASTED_CONTENT.into(),
+                        ImportKind::Kazumi => kazumi::PASTED.into(),
+                        ImportKind::TvBox => {
+                            let hash = format!("{:x}", Sha256::digest(document.text.as_bytes()));
+                            format!("{PASTED_CONTENT} · {}", &hash[..12])
+                        }
+                    }
+                } else if remote(&location) {
                     location.clone()
                 } else {
                     document.final_location.clone()
@@ -794,11 +899,11 @@ impl PluginManager {
                 let (name, description, items) = self
                     .candidates(&location, document, list, &op.cancel)
                     .await?;
-                Ok((name, description, items, subscribe))
+                Ok((name, description, items, subscribe, kind))
             }
             .await;
             match result {
-                Ok((n, d, mut candidates, subscribe)) => {
+                Ok((n, d, mut candidates, subscribe, kind)) => {
                     if subscribe {
                         subscriptions.push(SubscriptionPreview {
                             location: location.clone(),
@@ -836,7 +941,9 @@ impl PluginManager {
                 }
                 Err(e) if e.code == "CANCELLED" => return Err(e),
                 Err(e) => {
-                    let location = if kind == ImportKind::Kazumi && kazumi::is_paste(&location) {
+                    let location = if pasted {
+                        PASTED_CONTENT.into()
+                    } else if kazumi_share(&location) || (mode == Some(ImportKind::Kazumi) && kazumi::is_paste(&location)) {
                         kazumi::PASTED.into()
                     } else {
                         location
@@ -851,6 +958,7 @@ impl PluginManager {
                             source: location.clone(),
                             installed_version: None,
                             error: Some(e),
+                            kind: mode,
                         },
                         origin: PluginOrigin {
                             kind: "file".into(),
@@ -864,10 +972,10 @@ impl PluginManager {
                     })
                 }
             }
-            if items.len() > kind.entry_limit() {
+            if items.len() > entry_limit {
                 return Err(PluginError::invalid(format!(
                     "本次导入超过 {} 个条目",
-                    kind.entry_limit()
+                    entry_limit
                 )));
             }
         }
@@ -949,17 +1057,11 @@ impl PluginManager {
                 if op.cancel.is_cancelled() {
                     return Err(PluginError::cancelled());
                 }
+                let origin = (candidate.origin.kind != "paste").then_some(&candidate.origin);
                 self.install_code(
                     code,
-                    Some(
-                        candidate
-                            .origin
-                            .manifest
-                            .as_ref()
-                            .unwrap_or(&candidate.origin.location)
-                            .clone(),
-                    ),
-                    Some(candidate.origin.clone()),
+                    origin.map(|origin| origin.manifest.as_ref().unwrap_or(&origin.location).clone()),
+                    origin.cloned(),
                     !pending.updates_only && allow_downgrade,
                     if pending.updates_only {
                         None
@@ -1034,7 +1136,7 @@ impl PluginManager {
                 .as_deref()
                 .ok_or_else(|| PluginError::invalid("缺少原始 TVBox 配置地址"))?;
             let document = self
-                .load_document(location, ImportKind::TvBox, cancel)
+                .load_document(location, Some(ImportKind::TvBox), cancel)
                 .await?;
             let Some(ImportList::TvBox(list)) = import_list(&document.text, ImportKind::TvBox)?
             else {
@@ -1061,7 +1163,7 @@ impl PluginManager {
         if origin.kind == kazumi::KIND {
             let location = origin.manifest.as_deref().unwrap_or(&origin.location);
             let document = self
-                .load_document(location, ImportKind::Kazumi, cancel)
+                .load_document(location, Some(ImportKind::Kazumi), cancel)
                 .await?;
             let entries = kazumi::entries(&document.text)?;
             if entries.len() > ImportKind::Kazumi.entry_limit() {
@@ -1097,7 +1199,7 @@ impl PluginManager {
                 .as_ref()
                 .ok_or_else(|| PluginError::invalid("缺少来源列表"))?;
             let document = self
-                .load_document(location, ImportKind::Hpp, cancel)
+                .load_document(location, Some(ImportKind::Hpp), cancel)
                 .await?;
             let list @ Some(ImportList::Manifest(_)) =
                 import_list(&document.text, ImportKind::Hpp)?
@@ -1120,7 +1222,7 @@ impl PluginManager {
             }
             next_origin = candidate.origin;
             let code = self
-                .load_document(&next_origin.location, ImportKind::Hpp, cancel)
+                .load_document(&next_origin.location, Some(ImportKind::Hpp), cancel)
                 .await?
                 .text;
             let meta = Self::inspect_document(&code).await?;
@@ -1131,7 +1233,7 @@ impl PluginManager {
             }
             code
         } else {
-            self.load_document(&origin.location, ImportKind::Hpp, cancel)
+            self.load_document(&origin.location, Some(ImportKind::Hpp), cancel)
                 .await?
                 .text
         };
@@ -1153,6 +1255,7 @@ impl PluginManager {
                 source: next_origin.location.clone(),
                 installed_version: Some(entry.meta.version),
                 error: None,
+                kind: None,
             },
             origin: if entry.meta.update_url.is_some() {
                 entry.origin.unwrap_or(next_origin)

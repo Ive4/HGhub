@@ -1,4 +1,4 @@
-import { openSettings, openPluginCenter, openRecommendations, installedTab, importTab, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
+import { openSettings, openPluginCenter, openRecommendations, installedTab, importTab, pasteSource, playerPanel, chooseEpisode } from "./frontend-navigation.mjs";
 // Windows integration: real Rust/QuickJS + real React + Edge media decoding.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -21,6 +21,7 @@ import { testFrontend } from "./test-frontend.mjs";
 import { testPreferences } from "./test-preferences.mjs";
 import { testSourceManagement } from "./test-source-management.mjs";
 import { testPluginSync } from "./test-plugin-sync.mjs";
+import { testAndroidTv } from "./test-android-tv.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = join(root, "test-results", "plugins", new Date().toISOString().replace(/[:.]/g, "-"));
@@ -88,17 +89,59 @@ try {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve)); const base = `http://127.0.0.1:${server.address().port}`;
   vite = await createViteServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false } }); await vite.listen(); const ui = vite.resolvedUrls.local[0];
-  const errors = []; page.on("pageerror", e => errors.push(e.message));
-  await page.route("**/__hpp_test_ipc", async route => { const response = await dispatch(JSON.parse(route.request().postData())); await route.fulfill({ contentType: "application/json", body: JSON.stringify(response) }); });
-  await page.route("**/*", route => { const url = route.request().url(); if (url.includes("/__hpp_test_ipc") || new URL(url).hostname === "127.0.0.1") return route.fallback(); report.external.push(url); return route.abort(); });
+  const errors = [];
+  const connectPage = async page => {
+    page.on("pageerror", e => errors.push(e.message));
+    await page.route("**/__hpp_test_ipc", async route => { const response = await dispatch(JSON.parse(route.request().postData())); await route.fulfill({ contentType: "application/json", body: JSON.stringify(response) }); });
+    await page.route("**/*", route => { const url = route.request().url(); if (url.includes("/__hpp_test_ipc") || new URL(url).hostname === "127.0.0.1") return route.fallback(); report.external.push(url); return route.abort(); });
+  };
+  await connectPage(page);
   if (!process.argv.includes("--frontend") && !process.argv.includes("--experience")) await page.addInitScript(() => { if (!localStorage.getItem("hpp.preferences")) localStorage.setItem("hpp.preferences", JSON.stringify({ homeMode: "multiple", homeIds: [], autoNext: false })); });
   await page.goto(`${ui}tests/plugins.html`);
-  if (process.argv.includes("--preferences")) {
+  if (process.argv.includes("--android-tv")) {
+    await testAndroidTv({ browser, connectPage, dispatch, base, ui, root, report });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes("--preferences")) {
     await testPreferences({ page, browser, dispatch, base, ui, output, report });
   } else if (process.argv.includes("--experience")) {
     await testWatchExperience({ page, browser, dispatch, base, ui, root, output, report });
   } else if (process.argv.includes("--frontend")) {
     await testFrontend({ page, browser, dispatch, base, ui, root, output, report });
+  } else if (process.argv.includes("--import-auto")) {
+    await openPluginCenter(page);
+    await importTab(page);
+    const read = page.getByRole("button", { name: "读取", exact: true });
+    const preview = page.getByRole("region", { name: "读取预览", exact: true });
+    const address = page.getByRole("textbox", { name: "来源地址", exact: true });
+    const kind = page.getByRole("combobox", { name: "来源类型", exact: true });
+    assert.equal(await kind.inputValue(), "auto");
+    distributionFiles.set("/distribution/tvbox", JSON.stringify({ name:"测试配置", sites:[{ key:"sample",name:"测试片源",type:1,api:"./vod" }] }));
+    await address.fill(base + "/distribution/tvbox");
+    await read.click();
+    await preview.getByText("已识别为 TVBox 源", { exact: true }).waitFor();
+    assert.equal(distributionRequests.filter(request => request.path === "/distribution/tvbox").length, 1);
+    await preview.getByRole("button", { name: "保存订阅 · 测试配置" }).click();
+    const refreshed = page.getByRole("button", { name: "刷新订阅 · 测试配置" });
+    await refreshed.waitFor();
+    const state = await dispatch({ action: "updates.state", params: {} });
+    assert.equal(state.value.subscriptions[0].kind, "tvbox");
+    await kind.selectOption("hpp");
+    await preview.waitFor({ state: "detached" });
+    await read.click();
+    await preview.getByText(/需要 plugins 数组/).waitFor();
+    await refreshed.click();
+    await preview.getByRole("checkbox", { name: "选择 测试片源" }).waitFor();
+    await kind.selectOption("auto");
+    const code = (await readFile(join(root, "tests/fixtures/plugin-local.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
+    await page.locator("summary").filter({ hasText: "粘贴内容" }).click();
+    await page.getByRole("textbox", { name: "来源内容", exact: true }).fill(code);
+    await page.getByRole("button", { name: "读取内容", exact: true }).click();
+    await preview.getByText("已识别为 HGhub 插件", { exact: true }).waitFor();
+    assert.deepEqual((await dispatch({ action: "list", params: {} })).value, []);
+    await preview.getByRole("checkbox", { name: "仅安装，暂不启用" }).check();
+    await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
+    await page.getByRole("region", { name: "插件导入结果" }).getByText(/已安装，未启用/).waitFor();
+    report.passed.push("Default automatic type, one fetch for an extensionless TVBox URL, saved concrete subscription kind, manual override and staged pasted code");
   } else if (process.argv.includes("--source-management")) {
     await testSourceManagement({ page, browser, dispatch, base, distributionFiles, output, report });
   } else if (process.argv.includes("--plugin-sync")) {
@@ -111,11 +154,10 @@ try {
   } else {
   await openPluginCenter(page);
   await importTab(page, "HGhub 插件");
-  await page.locator("summary").filter({ hasText: "粘贴代码导入" }).click();
   const code = (await readFile(join(root, "tests/fixtures/plugin-local.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
-  await page.getByRole("textbox", { name: "插件代码" }).fill(code); await page.getByRole("button", { name: "导入代码", exact: true }).click();
+  await pasteSource(page, code);
   await installedTab(page);
-  await page.getByText("已就绪", { exact: true }).waitFor({ state: "attached" }); report.passed.push("Import evaluates the module, discovers capabilities, initializes endpoint and persists installation");
+  assert.equal((await dispatch({ action: "list", params: {} })).value[0].status, "ready"); report.passed.push("Import evaluates the module, discovers capabilities, initializes endpoint and persists installation");
   await page.screenshot({ path: join(output, "management-dark.png") });
   await page.getByRole("button", { name: /查看 .* 的设置与日志/ }).click();
   await page.getByRole("button", { name: "探测站点线路", exact: true }).click();
@@ -289,9 +331,7 @@ try {
   // Exercise production host-rendered forms, including every protocol field type.
   const formCode = (await readFile(join(root, "src-tauri/crates/hpp/tests/fixtures/forms.js"), "utf8")).replaceAll("__FIXTURE_BASE__", base);
   await importTab(page, "HGhub 插件");
-  await page.locator("summary").filter({ hasText: "粘贴代码导入" }).click();
-  await page.getByRole("textbox", { name: "插件代码" }).fill(formCode);
-  await page.getByRole("button", { name: "导入代码", exact: true }).click();
+  await pasteSource(page, formCode);
   await installedTab(page);
   const formCard = page.locator("article.hpp-plugin").filter({ has: page.getByRole("heading", { name: "虚构账号与表单" }) });
   const formPlugin = page.locator(".refined-plugin-detail");
@@ -373,9 +413,7 @@ try {
     });`;
   await openPluginCenter(page);
   await importTab(page, "HGhub 插件");
-  await page.locator("summary").filter({ hasText: "粘贴代码导入" }).click();
-  await page.getByRole("textbox", { name: "插件代码" }).fill(resolverCode);
-  await page.getByRole("button", { name: "导入代码", exact: true }).click();
+  await pasteSource(page, resolverCode);
   await installedTab(page);
   const resolverPlugin = page.locator("article.hpp-plugin").filter({ has: page.getByRole("heading", { name: "虚构账号解析器" }) });
   await resolverPlugin.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
@@ -438,37 +476,37 @@ try {
   await openPluginCenter(page);
   await page.evaluate(paths => { window.__HPP_TEST_FILE_PATHS__ = paths; }, [join(importDir, "manifest.json")]);
   await importTab(page, "HGhub 插件");
-  await page.getByRole("button", { name: "选择插件文件", exact: true }).click();
+  await page.getByRole("button", { name: "读取文件", exact: true }).click();
   await page.getByRole("heading", { name: "本地插件集", exact: true }).waitFor();
-  await page.getByLabel("插件导入预览").getByText("虚构源列表简介", { exact: true }).waitFor();
+  await page.getByLabel("读取预览").getByText("虚构源列表简介", { exact: true }).waitFor();
   await page.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).check();
-  await page.getByRole("button", { name: "导入所选条目（1）", exact: true }).click();
+  await page.getByRole("button", { name: "导入所选（1）", exact: true }).click();
   const distributed = page.locator("article.hpp-plugin").filter({ has: page.getByRole("heading", { name: /^分发虚构影院/ }) });
   await installedTab(page);
   await page.getByRole("searchbox", { name: "查找来源或订阅", exact: true }).fill("分发虚构影院");
-  await distributed.getByText("已停用", { exact: true }).waitFor({ state: "attached" });
+  await distributed.getByText("禁用", { exact: true }).waitFor({ state: "attached" });
   await distributed.getByRole("button", { name: /设置与日志/ }).click();
   await page.locator(".plugin-overview").getByText("本地插件集", { exact: true }).waitFor();
   await importTab(page, "HGhub 插件");
-  await page.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).uncheck();
   const remoteList = version => JSON.stringify({ name:"远程插件集", plugins:[
     {id:"fixture.distributed",name:"分发虚构影院",version,url:"source"},
     {id:"fixture.wrong",name:"身份不一致",version,url:"source"},
     {id:"fixture.unselected",name:"不下载条目",version,url:"missing"}
   ] });
   distributionFiles.set("/distribution/set/list", remoteList("1.0.0")); distributionFiles.set("/distribution/set/source", distributionCode("1.0.0"));
-  await page.getByRole("textbox", { name: "导入地址", exact: true }).fill(`${base}/distribution/start`);
+  await page.getByRole("textbox", { name: "来源地址", exact: true }).fill(`${base}/distribution/start`);
   await page.getByRole("button", { name: "读取", exact: true }).click();
   await page.getByRole("heading", { name: "远程插件集", exact: true }).waitFor();
   await page.getByRole("button", { name: "保存订阅 · 远程插件集", exact: true }).click();
   await page.getByRole("button", { name: "刷新订阅 · 远程插件集", exact: true }).waitFor();
-  await page.getByRole("button", { name: "导入所选条目（3）", exact: true }).waitFor();
+  await page.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).uncheck();
+  await page.getByRole("button", { name: "导入所选（3）", exact: true }).waitFor();
   assert.equal(distributionRequests.some(r => r.path.endsWith("/source")), false);
   await page.getByRole("checkbox", { name: "选择 不下载条目", exact: true }).uncheck();
-  await page.getByRole("button", { name: "导入所选条目（2）", exact: true }).click();
+  await page.getByRole("button", { name: "导入所选（2）", exact: true }).click();
   await page.getByLabel("插件导入结果").getByText(/文件的 id 或 version 与列表不一致/).waitFor();
   await installedTab(page);
-  await distributed.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
+  await distributed.getByText("启用", { exact: true }).waitFor({ state: "attached" });
   assert.equal(distributionRequests.some(r => r.path.endsWith("/missing")), false);
   distributionFiles.set("/distribution/set/list", remoteList("1.1.0")); distributionFiles.set("/distribution/set/source", distributionCode("1.1.0", true));
   await importTab(page);
@@ -483,7 +521,7 @@ try {
   await distributed.getByRole("button", { name: /设置与日志/ }).click();
   await page.locator(".refined-plugin-detail").getByRole("button", { name: "恢复上一可用版本", exact: true }).click();
   await installedTab(page);
-  await distributed.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
+  await distributed.getByText("启用", { exact: true }).waitFor({ state: "attached" });
   await distributed.getByText("v1.0.0 · 内容源", { exact: true }).waitFor();
   distributionFiles.set("/distribution/set/list", remoteList("1.2.0")); distributionFiles.set("/distribution/set/source", distributionCode("1.2.0"));
   await importTab(page);
@@ -492,7 +530,7 @@ try {
   await installedTab(page);
   await distributed.getByText("v1.2.0 · 内容源", { exact: true }).waitFor();
   await installedTab(page);
-  await distributed.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
+  await distributed.getByText("启用", { exact: true }).waitFor({ state: "attached" });
   await openSettings(page);
   for (const name of ["启动时自动检查插件更新", "自动安装插件更新"]) {
     const toggle = page.getByRole("button", { name, exact: true });
@@ -505,26 +543,26 @@ try {
   await removeSubscription.click();
   await removeSubscription.waitFor({ state: "detached" });
   distributionFiles.set("/distribution/set/tvbox-config", JSON.stringify({ name: "TVBox 夹具", sites: [{ key: "vod", name: "测试点播源", type: 1, api: "./vod" }] }));
-  const importAddress = page.getByRole("textbox", { name: "导入地址", exact: true });
+  const importAddress = page.getByRole("textbox", { name: "来源地址", exact: true });
   await importAddress.fill(`${base}/distribution/set/tvbox-config`);
   const readImport = page.getByRole("button", { name: "读取", exact: true });
-  assert(await readImport.isDisabled());
-  await page.getByRole("radio", { name: "HGhub 插件", exact: true }).check();
+  const kind = page.getByRole("combobox", { name: "来源类型", exact: true });
+  await kind.selectOption("hpp");
   await readImport.click();
-  const importPreview = page.getByLabel("插件导入预览");
+  const importPreview = page.getByLabel("读取预览");
   await importPreview.getByText(/需要 plugins 数组/).waitFor();
-  await page.getByRole("radio", { name: "TVBox 源", exact: true }).check();
+  await kind.selectOption("auto");
   await importPreview.waitFor({ state: "detached" });
   assert.equal(await importAddress.inputValue(), `${base}/distribution/set/tvbox-config`);
-  await page.getByRole("button", { name: "读取配置", exact: true }).click();
+  await readImport.click();
   await importPreview.getByRole("checkbox", { name: "选择 测试点播源", exact: true }).waitFor();
   await page.getByRole("button", { name: "保存订阅 · TVBox 夹具", exact: true }).click();
   const refreshSubscription = page.getByRole("button", { name: "刷新订阅 · TVBox 夹具", exact: true });
   await refreshSubscription.waitFor();
-  await page.getByRole("radio", { name: "HGhub 插件", exact: true }).check();
+  await kind.selectOption("hpp");
   await refreshSubscription.click();
   await importPreview.getByRole("checkbox", { name: "选择 测试点播源", exact: true }).waitFor();
-  report.passed.push("Import requires an explicit kind, mode changes clear stale previews, and subscriptions refresh using the saved kind");
+  report.passed.push("Automatic import detects the document, mode changes clear stale previews, and subscriptions refresh using the saved kind");
   await page.screenshot({ path: join(output, "plugin-distribution.png") });
   assert(distributionRequests.every(r => !r.headers.cookie && !r.headers.authorization && !r.headers["x-fixture-token"]));
   report.passed.push("Native-file selection transport, local relative manifest, install-only, redirected extensionless remote manifest, selected-only downloads, identity mismatch isolation, update preview without replacement, failed-update restoration and selected higher-version installation");

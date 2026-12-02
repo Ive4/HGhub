@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HGhub · 读取来源原型</title>
+<style>
+  :root { color-scheme: dark; font: 14px/1.55 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; color: #f4f3ef; background: #111112; --line: #38383b; --muted: #adadb0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 1040px; margin: auto; padding: 0 clamp(16px, 5vw, 48px) 48px; }
+  header { display: flex; align-items: center; gap: 14px; padding: 21px 0; border-bottom: 1px solid var(--line); }
+  header strong { font-size: 18px; } header span { color: var(--muted); }
+  header small { margin-left: auto; color: var(--muted); }
+  h1 { font-size: clamp(27px, 4.5vw, 38px); margin: 24px 0 17px; letter-spacing: -.02em; }
+  h2 { font-size: 17px; margin: 0; } p { margin: 0; }
+  input, textarea, button, select { font: inherit; color: inherit; }
+  button, select { background: #28282b; border: 1px solid #474749; border-radius: 8px; padding: 7px 12px; min-height: 38px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: #8c8c8d; }
+  button:disabled { opacity: .48; cursor: default; }
+  :focus-visible { outline: 2px solid #e3d4b1; outline-offset: 3px; }
+  .primary { background: #eeece6; color: #181818; font-weight: 650; border-color: #eeece6; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: start; gap: 15px; }
+  .panel { background: #1b1b1d; border: 1px solid var(--line); border-radius: 14px; padding: 17px; min-width: 0; }
+  .types { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .types select { min-width: 150px; }
+  .tabs { display: flex; gap: 5px; padding: 13px 0; flex-wrap: wrap; }
+  .tabs button { background: transparent; color: var(--muted); border-color: transparent; }
+  .tabs [aria-pressed=true] { background: #303033; border-color: #48484b; color: #f4f3ef; }
+  .field { display: flex; align-items: start; gap: 8px; }
+  input[type=text], textarea { width: 100%; min-width: 0; border: 1px solid #505054; border-radius: 8px; padding: 8px 10px; background: #131314; }
+  textarea { min-height: 110px; resize: vertical; }
+  .muted { color: var(--muted); } .error { color: #ffb9b0; }
+  .examples { margin-top: 15px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .examples summary { cursor: pointer; min-height: 30px; }
+  .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .examples button { font-size: 12px; min-height: 32px; }
+  .preview-head { display: flex; align-items: start; justify-content: space-between; gap: 9px; }
+  .preview-head small { color: var(--muted); }
+  .items { list-style: none; margin: 10px 0; padding: 0; }
+  .items li { padding: 9px 0; border-top: 1px solid var(--line); }
+  .items label { display: flex; gap: 8px; align-items: start; cursor: pointer; overflow-wrap: anywhere; }
+  input[type=checkbox] { width: 17px; height: 17px; flex: none; margin: 2px 0 0; accent-color: #c9e0c9; }
+  .item { display: grid; } .item small { color: var(--muted); }
+  .install { display: flex; gap: 8px; color: var(--muted); margin: 14px 0; }
+  .status { margin-top: 12px; }
+  @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
+</style>
+<main>
+  <header><strong>HGhub</strong><span>插件中心</span><small>交互原型 · 示例数据</small></header>
+  <h1>导入与订阅</h1>
+  <div class="layout">
+    <section class="panel" aria-label="读取来源">
+      <label class="types">来源类型
+        <select id="kind">
+          <option value="auto">自动识别</option>
+          <option value="hpp">HGhub 插件</option>
+          <option value="tvbox">TVBox 源</option>
+          <option value="kazumi">Kazumi 源</option>
+        </select>
+      </label>
+      <nav class="tabs" aria-label="读取方式">
+        <button data-mode="address" aria-pressed="true">地址</button>
+        <button data-mode="file" aria-pressed="false">本地文件</button>
+        <button data-mode="content" aria-pressed="false">粘贴内容</button>
+      </nav>
+      <form id="address" class="field">
+        <input type="text" id="url" aria-label="来源地址" placeholder="输入网址、本地路径或分享链接" required>
+        <button class="primary">读取</button>
+      </form>
+      <form id="file" class="field" hidden>
+        <input id="files" type="file" accept=".js,.json,.mjs,application/json" multiple hidden>
+        <button type="button" class="primary" id="pick">读取文件</button>
+        <span class="muted">可选择多个文件</span>
+      </form>
+      <form id="content" class="field" hidden>
+        <textarea id="paste" aria-label="来源内容" placeholder="粘贴插件代码、配置、规则或分享链接" required></textarea>
+        <button class="primary">读取</button>
+      </form>
+      <p id="error" class="error status" role="alert" hidden></p>
+      <details class="examples" open>
+        <summary class="muted">试用示例</summary>
+        <div class="actions" id="examples"></div>
+      </details>
+    </section>
+    <section class="panel" id="preview" aria-label="读取结果">
+      <h2>读取预览</h2>
+      <p class="muted status">读取后，选择要导入的条目。</p>
+    </section>
+  </div>
+</main>
+<style>.field[hidden] { display: none; }</style>
+<script>
+  const $ = id => document.getElementById(id);
+  const names = { hpp: "HGhub 插件", tvbox: "TVBox 源", kazumi: "Kazumi 源" };
+  const hpp = { name: "精选插件列表", plugins: [{ id: "demo.studio", name: "青岚剧场", version: "1.0.0", url: "./studio.js" }] };
+  const tvbox = { name: "家庭片库", sites: [{ key: "film", name: "山间放映", type: 1, api: "./vod" }, { key: "show", name: "北岸剧集", type: 0, api: "./series" }] };
+  const rule = { name: "森屿影库", version: "1.0.0", baseURL: "https://example.invalid", searchURL: "/search?q=@keyword", searchList: "//li", searchName: "//a", searchResult: "//a", chapterResult: "//a" };
+  const share = "kazumi://" + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(rule))));
+  const documents = new Map([
+    ["https://example.invalid/library", JSON.stringify(tvbox)],
+    ["https://example.invalid/plugins", JSON.stringify(hpp)],
+    ["https://example.invalid/unknown", "<html><h1>示例网页</h1></html>"],
+  ]);
+  const examples = [
+    ["TVBox 地址", "address", "https://example.invalid/library"],
+    ["HGhub 列表", "address", "https://example.invalid/plugins"],
+    ["Kazumi 分享链接", "address", share],
+    ["粘贴插件代码", "content", 'export const meta = { id: "demo.echo", name: "回声放映", version: "1.0.0", protocol: 1 };\nexport default function (hg) { /* 演示代码 */ }'],
+    ["无法识别的地址", "address", "https://example.invalid/unknown"],
+  ];
+  let items = [];
+  const safe = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[char]);
+
+  function identify(text, requested) {
+    const raw = text.trim().replace(/^\uFEFF/, "");
+    const isShare = /^kazumi:/i.test(raw);
+    let value;
+    let js;
+    if (isShare) {
+      try {
+        const payload = decodeURIComponent(raw.replace(/^kazumi:(\/\/)?/i, "")).replace(/-/g, "+").replace(/_/g, "/");
+        value = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(payload), ch => ch.charCodeAt(0))));
+      } catch {
+        throw Error("Kazumi 分享链接格式有误。请检查链接后重新读取。");
+      }
+    } else if (raw.startsWith("{") || raw.startsWith("[")) {
+      try { value = JSON.parse(raw); } catch { throw Error("JSON 格式有误。请检查原始内容后重新读取。"); }
+    } else if (/export\s+const\s+meta\s*=/.test(raw) && /export\s+default\b/.test(raw)) {
+      js = { name: raw.match(/\bname\s*:\s*["']([^"']+)/)?.[1] ?? "插件文件", version: raw.match(/\bversion\s*:\s*["']([^"']+)/)?.[1] };
+    }
+    const entries = Array.isArray(value) ? value : [value];
+    const matches = [];
+    if (js || Array.isArray(value?.plugins)) matches.push("hpp");
+    if (Array.isArray(value?.sites)) matches.push("tvbox");
+    if (isShare || entries.length && entries.every(row => typeof row?.name === "string" &&
+      (typeof row?.baseURL === "string" || ("version" in row && "lastUpdate" in row)))) matches.push("kazumi");
+    if (requested === "auto" && matches.length > 1) throw Error("内容符合多种格式。请手动选择来源类型后重新读取。");
+    const kind = requested === "auto" ? matches[0] : requested;
+    if (!kind) throw Error("暂时无法识别。请检查内容，或选择已知的来源类型后重新读取。");
+    if (!matches.includes(kind)) throw Error("内容与所选类型不符。请选择「自动识别」后重新读取。");
+    const parsed = kind === "hpp" ? (js ? [js] : value.plugins) : kind === "tvbox" ? value.sites : entries;
+    return parsed.map(row => ({ name: row?.name || row?.id || row?.key || "未命名条目", version: row?.version, kind }));
+  }
+
+  function read(texts) {
+    items = [];
+    const problems = [];
+    for (const text of texts) {
+      try { items.push(...identify(text, $("kind").value)); }
+      catch (error) { problems.push(error.message); }
+    }
+    $("error").textContent = problems.join(" ");
+    $("error").hidden = !problems.length;
+    const kinds = [...new Set(items.map(item => names[item.kind]))];
+    $("preview").innerHTML = items.length ? `
+      <div class="preview-head"><h2 tabindex="-1">读取预览</h2><small>${items.length} 项</small></div>
+      <p class="muted status">${$("kind").value === "auto" ? "已识别为 " : ""}${kinds.join("、")}</p>
+      <ul class="items">${items.map((item, index) => `<li><label><input type="checkbox" data-item="${index}" checked>
+        <span class="item"><strong>${safe(item.name)}</strong><small>${names[item.kind]}${item.version ? " · v" + safe(item.version) : ""}</small></span></label></li>`).join("")}</ul>
+      <label class="install"><input type="checkbox" id="install-only">仅安装，暂不启用</label>
+      <button class="primary" id="apply">导入所选（${items.length}）</button>
+    ` : '<h2>读取预览</h2><p class="muted status">暂无可导入条目。</p>';
+    $("preview").querySelector("h2[tabindex]")?.focus();
+  }
+
+  function setMode(mode) {
+    for (const option of document.querySelectorAll("[data-mode]")) {
+      const selected = option.dataset.mode === mode;
+      option.setAttribute("aria-pressed", selected);
+      $(option.dataset.mode).hidden = !selected;
+    }
+  }
+  document.querySelector(".tabs").onclick = event => {
+    const button = event.target.closest("[data-mode]");
+    if (button) setMode(button.dataset.mode);
+  };
+  $("examples").innerHTML = examples.map(([label], index) => `<button type="button" data-example="${index}">${label}</button>`).join("");
+  $("examples").onclick = event => {
+    const button = event.target.closest("[data-example]");
+    if (!button) return;
+    const [, mode, text] = examples[Number(button.dataset.example)];
+    setMode(mode);
+    $(mode === "address" ? "url" : "paste").value = text;
+  };
+  $("address").onsubmit = event => {
+    event.preventDefault();
+    const url = $("url").value.trim();
+    if (/^kazumi:/i.test(url)) read([url]);
+    else if (documents.has(url)) read([documents.get(url)]);
+    else {
+      read([]);
+      $("error").textContent = "原型使用示例地址。可选择试用示例，或读取本地文件。";
+      $("error").hidden = false;
+    }
+  };
+  $("content").onsubmit = event => { event.preventDefault(); read([$("paste").value]); };
+  $("pick").onclick = () => $("files").click();
+  $("files").onchange = async event => {
+    const files = [...event.target.files];
+    event.target.value = "";
+    if (files.length) read(await Promise.all(files.map(file => file.text())));
+  };
+  $("kind").onchange = () => {
+    items = [];
+    $("error").hidden = true;
+    $("preview").innerHTML = '<h2>读取预览</h2><p class="muted status">按所选类型重新读取。</p>';
+  };
+  $("preview").onchange = event => {
+    if (!event.target.hasAttribute("data-item")) return;
+    const count = $("preview").querySelectorAll("[data-item]:checked").length;
+    $("apply").textContent = `导入所选（${count}）`;
+    $("apply").disabled = count === 0;
+  };
+  $("preview").onclick = event => {
+    if (event.target.id !== "apply") return;
+    const count = $("preview").querySelectorAll("[data-item]:checked").length;
+    const status = $("install-only").checked ? "已安装，暂不启用" : "已导入并启用";
+    $("preview").innerHTML = `<h2>导入结果</h2><p class="status" role="status">${status} · ${count} 项（演示）</p>`;
+  };
+</script>
+</html>

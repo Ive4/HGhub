@@ -85,7 +85,7 @@ async fn saved_group_pause_gates_runtime_and_legacy_entries_stay_enabled() {
     }
     std::fs::write(index, serde_json::to_vec(&entries).unwrap()).unwrap();
 
-    let manager = PluginManager::open(root).unwrap();
+    let manager = Arc::new(PluginManager::open(root).unwrap());
     let plugins = manager.list().await;
     let legacy = plugins
         .iter()
@@ -120,7 +120,7 @@ async fn saved_group_pause_gates_runtime_and_legacy_entries_stay_enabled() {
     );
     assert_eq!(
         manager
-            .check_source("fixture.paused", "check")
+            .check_source("fixture.paused", "check", None)
             .await
             .err()
             .unwrap()

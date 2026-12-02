@@ -6,6 +6,8 @@ export interface SourceCheck {
   state: "available" | "review" | "unavailable";
   checkedAt: number;
   reason?: string;
+  evidence?: { label: string; message: string; ok: boolean }[];
+  needsQuery?: boolean;
 }
 
 export interface InstalledPlugin {
@@ -14,6 +16,7 @@ export interface InstalledPlugin {
   methods: string[]; error?: PluginFailure; endpoint: { id: string; label?: string; url: string } | null; revision: string;
   origin?: { kind: string; location: string; manifest?: string; manifestName?: string }; canRestore?: boolean;
   sourceCheck?: SourceCheck;
+  sourceInvalid?: boolean;
 }
 export interface PreparedMedia {
   version: number;

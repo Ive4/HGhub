@@ -31,7 +31,7 @@ HGhub 将浏览、搜索、播放和个人片库放在同一个应用中。通�
 
 ## 开始使用
 
-插件版处于早期开发阶段，目前可[从源码运行或构建](docs/DEVELOPMENT.md)。当前重点完善 Windows 与 Android，其他平台仍在适配和验证；详见[支持状态](docs/developers/status.md)。
+插件版处于早期开发阶段，目前可[从源码运行或构建](docs/DEVELOPMENT.md)。Android APK 会在 Android TV 上自动启用大屏布局和遥控器导航。各平台的验收范围见[支持状态](docs/developers/status.md)。
 
 1. 从主导航进入 **设置 → 插件中心 → 导入与订阅**。
 2. 选择插件文件、粘贴代码，或输入插件／列表网址；确认安装并启用。

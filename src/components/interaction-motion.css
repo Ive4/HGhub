@@ -1,0 +1,50 @@
+.win-root button:not(:disabled):not([aria-disabled="true"]) {
+  --button-hover-brightness: 1.13;
+  transition: transform var(--hg-button-motion) cubic-bezier(.23, 1, .32, 1),
+    filter var(--hg-button-motion) ease;
+}
+.theme-light .win-root button:not(:disabled):not([aria-disabled="true"]),
+.win-root button:is([aria-current], [aria-pressed="true"], .primary, .hg-watch-action):not(:disabled):not([aria-disabled="true"]) {
+  --button-hover-brightness: .94;
+}
+@media (hover: hover) and (pointer: fine) {
+  .win-root button:not(:disabled):not([aria-disabled="true"]):hover {
+    filter: brightness(var(--button-hover-brightness));
+  }
+}
+.win-root button:not(:disabled):not([aria-disabled="true"]):active { filter: brightness(.88); }
+@media (prefers-reduced-motion: no-preference) {
+  .win-root button:not(:disabled):not([aria-disabled="true"]):active {
+    transform: translate(var(--hg-translate-x, 0), var(--hg-translate-y, 0)) scale(.97);
+  }
+}
+.win-root button:not(:disabled):focus-visible:active,
+.win-root button[aria-disabled="true"]:active,
+.win-root[data-motion-level="off"] button:not(:disabled):active {
+  transform: translate(var(--hg-translate-x, 0), var(--hg-translate-y, 0));
+}
+
+.win-root[data-motion-level="off"] *,
+.win-root[data-motion-level="off"] *::before,
+.win-root[data-motion-level="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+.win-root[data-motion-level="off"] ::backdrop {
+  animation: none !important;
+  transition: none !important;
+}
+.win-root[data-motion-level="off"] .hg-detail-exit { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .win-root *,
+  .win-root *::before,
+  .win-root *::after,
+  .win-root ::backdrop {
+    animation: none !important;
+    transition: none !important;
+  }
+  .win-root .hg-detail-exit { display: none; }
+  .win-root button:not(:disabled):not([aria-disabled="true"]):active {
+    transform: translate(var(--hg-translate-x, 0), var(--hg-translate-y, 0));
+  }
+}

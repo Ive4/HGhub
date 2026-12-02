@@ -10,14 +10,17 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   distributionFiles.set("/distribution/box.json", JSON.stringify(tvbox));
   distributionFiles.set("/distribution/box-api", JSON.stringify({
     class: [{ type_id: "1", type_name: "电影" }],
-    list: [{ vod_id: "film", vod_name: "山间来信", vod_year: "2026" }],
+    list: [{ vod_id: "film", vod_name: "山间来信", vod_year: "2026", vod_play_from: "main", vod_play_url: "正片$./health-clip.mp4" }],
     page: 1, pagecount: 1,
   }));
-  const makePlugin = (suffix, name, listing) => 'export const meta={id:"fixture.health-' + suffix + '",name:' + JSON.stringify(name)
-    + ',version:"1.0.0",protocol:1,allowInsecureHttp:true};export default hg=>({catalog:{getCategories(){return [{id:"1",label:"电影"},{id:"2",label:"剧集"}]},async list(){'
+  distributionFiles.set("/distribution/health-clip.mp4", Buffer.from("000000186674797069736f6d0000000169736f6d69736f32", "hex"));
+  const makePlugin = (suffix, name, listing, detail = 'return {id,title:"山间来信",playlists:[{id:"main",episodes:[{id:"ep",index:1}]}]};') => 'export const meta={id:"fixture.health-' + suffix + '",name:' + JSON.stringify(name)
+    + ',version:"1.0.0",protocol:1,allowInsecureHttp:true,defaultHeaders:{"X-Fixture-Token":"local-fixture"}};export default hg=>({catalog:{getCategories(){return [{id:"1",label:"电影"},{id:"2",label:"剧集"}]},async list(){'
     + listing + '}},search:{search(){return {items:[{id:"letter",title:"山间来信",year:2026,type:"movie"}]}}},'
-    + 'media:{getDetail({id}){return {id,title:"山间来信",playlists:[]}},resolvePlayback(){return {streams:[{url:"https://media.example/a.mp4",format:"progressive"}]}}}});';
+    + 'media:{getDetail({id}){' + detail + '},resolvePlayback(){return {streams:[{url:'
+    + JSON.stringify(base + "/clip.mp4") + ',format:"progressive"}]}}}});';
   const good = 'return {items:[{id:"letter",title:"山间来信",year:2026,type:"movie"}]};';
+  const twoTitles = 'return {items:[{id:"letter",title:"山间来信"},{id:"rain",title:"雨落之后"}]};';
   const gone = 'throw new hg.PluginError("UPSTREAM_CHANGED","虚构站点已变化");';
   const group = { name: "虚构 HGhub 合集", plugins: [
     { id: "fixture.health-good", name: "虚构好片库", version: "1.0.0", url: "./good.js" },
@@ -25,7 +28,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   ] };
   distributionFiles.set("/distribution/group.json", JSON.stringify(group));
   distributionFiles.set("/distribution/good.js", makePlugin("good", "虚构好片库", good));
-  distributionFiles.set("/distribution/gone.js", makePlugin("gone", "虚构旧片库", gone));
+  distributionFiles.set("/distribution/gone.js", makePlugin("gone", "虚构旧片库", twoTitles, gone));
   async function host(action, params) {
     const result = await dispatch({ action, params: { ...params, requestId: crypto.randomUUID() } });
     assert(result.ok, JSON.stringify(result));
@@ -101,9 +104,23 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await singletonSwitch.click();
   await waitSwitch(singletonSwitch, true);
   await page.getByRole("button", { name: "一键检测", exact: true }).click();
-  await page.getByText(/2 可浏览 · 0 待复测 · 1 失效/).waitFor();
+  await page.getByText(/2 抽查通过 · 0 待复测 · 1 确认失效/).waitFor();
   const list = await host("list", {});
   assert.equal(list.find(p => p.meta.id === "fixture.health-gone").sourceCheck.state, "unavailable");
+  const mark = page.getByRole("button", { name: "标记无效（1）", exact: true });
+  await mark.click();
+  const markDialog = page.getByRole("dialog", { name: "将片源标记为无效" });
+  await markDialog.getByRole("button", { name: "确认标记无效（1）", exact: true }).click();
+  await markDialog.waitFor({ state: "hidden" });
+  let invalid = (await host("list", {})).find(p => p.meta.id === "fixture.health-gone");
+  assert.equal(invalid.sourceInvalid, true);
+  assert.equal(invalid.enabled, true);
+  await page.getByRole("button", { name: "撤销标记", exact: true }).click();
+  await mark.waitFor();
+  assert.equal((await host("list", {})).find(p => p.meta.id === invalid.meta.id).sourceInvalid, false);
+  await mark.click();
+  await markDialog.getByRole("button", { name: "确认标记无效（1）", exact: true }).click();
+  await markDialog.waitFor({ state: "hidden" });
   await page.screenshot({ path: join(output, "source-management.png") });
 
   const phone = await browser.newPage({
@@ -157,17 +174,12 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   await boxSource.and(page.locator('[aria-pressed="true"]')).waitFor();
   await picker.click();
   assert.equal(await options.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
-  await page.getByRole("checkbox", { name: /显示失效源/ }).check();
-  await options.getByRole("button", { name: /虚构旧片库.*失效/ }).click();
-  await page.getByText("虚构站点已变化", { exact: true }).waitFor();
-  distributionFiles.set("/distribution/gone.js", makePlugin("gone", "虚构旧片库", good));
-  await page.evaluate(async code => {
-    const { pluginCommand } = await import("/src/plugins/client.ts");
-    await pluginCommand("import", { code });
-  }, distributionFiles.get("/distribution/gone.js"));
-  await page.getByText("虚构站点已变化", { exact: true }).waitFor({ state: "hidden" });
+  await filter.fill("虚构旧片库");
+  await options.getByText("虚构旧片库", { exact: true }).waitFor({ state: "hidden" });
+  assert.equal(await page.getByRole("checkbox", { name: /显示失效源/ }).count(), 0);
 
   await main.getByRole("button", { name: "搜索", exact: true }).click();
+  assert.equal(await page.locator(".refined-search-sources").getByText("虚构旧片库", { exact: true }).count(), 0);
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("山间来信");
   await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
   const merged = page.locator(".legacy-search-poster").filter({ hasText: "山间来信" });
@@ -177,8 +189,37 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
   const choice = page.locator(".hpp-source-choice");
   await choice.getByRole("button", { name: /虚构盒子片库.*TVBox/ }).waitFor();
   await choice.getByRole("button", { name: /虚构好片库.*HGhub/ }).waitFor();
+  assert.equal(await choice.getByRole("button", { name: /虚构旧片库/ }).count(), 0);
   await page.screenshot({ path: join(output, "mixed-source-search.png") });
-  report.passed.push("Desktop and mobile group details, independent folding, group and individual switches, single and group check scopes, category filtering, same-version replacement, and mixed source labels");
+
+  await page.evaluate(async code => {
+    const { pluginCommand } = await import("/src/plugins/client.ts");
+    await pluginCommand("import", { code });
+  }, makePlugin("gone", "虚构旧片库", good));
+  invalid = (await host("list", {})).find(p => p.meta.id === invalid.meta.id);
+  assert.equal(invalid.sourceInvalid, true, "Reimport keeps the explicit invalid state");
+  assert.equal(invalid.sourceCheck, undefined);
+  await openPluginCenter(page);
+  await page.getByRole("navigation", { name: "片源状态" }).getByRole("button", { name: "无效", exact: true }).click();
+  await page.getByRole("button", { name: "查看 虚构旧片库 的设置与日志", exact: true }).click();
+  await pluginDetail.getByRole("button", { name: "复测来源", exact: true }).click();
+  const restore = pluginDetail.getByRole("button", { name: "恢复启用", exact: true });
+  await restore.waitFor();
+  assert.equal((await host("list", {})).find(p => p.meta.id === invalid.meta.id).sourceInvalid, true);
+  await restore.click();
+  await restore.waitFor({ state: "hidden" });
+  await selectCategorySource(page, "虚构旧片库");
+  await main.getByRole("button", { name: "搜索", exact: true }).click();
+  await page.locator(".refined-search-sources").getByText("虚构旧片库", { exact: true }).waitFor();
+  await page.evaluate(async id => {
+    const { pluginCommand } = await import("/src/plugins/client.ts");
+    await pluginCommand("enable", { id, enabled: false });
+  }, invalid.meta.id);
+  await page.locator(".refined-search-sources").getByText("虚构旧片库", { exact: true }).waitFor({ state: "hidden" });
+  await main.getByRole("button", { name: "分类", exact: true }).click();
+  await options.getByRole("button", { name: "虚构盒子片库", exact: true }).waitFor();
+  assert.equal(await options.getByRole("button", { name: "虚构旧片库", exact: true }).count(), 0);
+  report.passed.push("Group and individual scopes, atomic invalidation and undo, category and search exclusion, same-version reimport, successful recheck and explicit recovery");
 
   for (const plugin of await host("list", {})) await host("remove", { id: plugin.meta.id });
   const probes = [];
@@ -216,7 +257,7 @@ export async function testSourceManagement({ page, browser, dispatch, base, dist
     probes[0].end("available");
     await refilled;
     await page.getByRole("button", { name: "停止检测", exact: true }).click();
-    await page.getByText(/已停止 · 1 可浏览 · 0 待复测 · 0 失效/).waitFor();
+    await page.getByText(/已停止 · 1 抽查通过 · 0 待复测 · 0 确认失效/).waitFor();
     assert.equal(probes.length, 9, "Stopping leaves the tenth source queued");
     const saved = (await host("list", {})).filter(plugin => plugin.sourceCheck?.state === "available");
     assert.equal(saved.length, 1, "The completed check is retained in the real host after stopping");

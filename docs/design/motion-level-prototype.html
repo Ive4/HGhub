@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HGhub · 界面动效原型</title>
+<style>
+  :root { color-scheme: dark; font: 14px/1.55 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; color: #f4f3ef; background: #111112; --line: #38383b; --muted: #adadb0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 880px; margin: auto; padding: 0 clamp(16px, 5vw, 46px) 40px; }
+  header { display: flex; align-items: center; gap: 14px; padding: 21px 0; border-bottom: 1px solid var(--line); }
+  header strong { font-size: 18px; } header span, small { color: var(--muted); }
+  header small { margin-left: auto; }
+  h1 { font-size: clamp(27px, 4.5vw, 38px); margin: 24px 0 17px; letter-spacing: -.02em; }
+  h2, p { margin: 0; } h2 { font-size: 17px; }
+  button, select { font: inherit; color: inherit; background: #28282b; border: 1px solid #474749; border-radius: 8px; padding: 7px 12px; min-height: 38px; cursor: pointer; }
+  :focus-visible { outline: 2px solid #e3d4b1; outline-offset: 3px; }
+  .panel { border: 1px solid var(--line); background: #1c1c1e; border-radius: 13px; padding: 15px; }
+  .row, .buttons, .setting { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .row { justify-content: space-between; }
+  .setting { gap: 12px; } .setting select { min-width: 84px; }
+  .muted { color: var(--muted); }
+  .buttons [aria-pressed=true] { color: #181818; background: #eeece6; border-color: #eeece6; }
+  .stage { position: relative; margin-top: 14px; min-height: 240px; overflow: hidden; display: grid; align-items: stretch; }
+  #surface { background: #242426; border: 1px solid #444446; border-radius: 10px; padding: 15px; }
+  #surface[data-effect="panel"] { align-self: end; width: min(100%, 376px); margin-inline: auto; background: #2b2b2d; }
+  ul { margin: 12px 0 0; padding: 0; list-style: none; }
+  li { padding: 9px 0; border-top: 1px solid var(--line); }
+  #feedback { min-height: 24px; margin-top: 10px; }
+</style>
+<main>
+  <header><strong>HGhub</strong><span>设置</span><small>交互原型</small></header>
+  <h1>界面动效</h1>
+  <section class="panel" aria-label="动效级别">
+    <div class="row">
+      <label class="setting">动效级别
+        <select id="level">
+          <option value="off">关闭</option>
+          <option value="low">低</option>
+          <option value="medium" selected>中</option>
+          <option value="high">高</option>
+        </select>
+      </label>
+      <button id="replay">重播预览</button>
+    </div>
+    <p class="muted" id="feedback" role="status"></p>
+    <nav class="buttons" aria-label="预览动作">
+      <button type="button" data-effect="page" aria-pressed="true">切换页面</button>
+      <button type="button" data-effect="panel" aria-pressed="false">打开弹层</button>
+    </nav>
+    <div class="stage"><section id="surface" aria-label="动效示例"></section></div>
+  </section>
+</main>
+<script>
+  const presets = {
+    off: { text: "关闭 · 立即显示" },
+    low: { text: "低 · 轻微淡入", opacity: .88, page: [0, 140], panel: [0, 210] },
+    medium: { text: "中 · 短距离滑入", opacity: .78, page: [8, 200], panel: [8, 300] },
+    high: { text: "高 · 位移更明显，弹层带缩放", opacity: .63, page: [18, 250], panel: [20, 380], scale: .97 },
+  };
+  const level = document.getElementById("level");
+  const surface = document.getElementById("surface");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let effect = "page";
+  let running;
+  function show() {
+    const preset = presets[level.value];
+    document.getElementById("feedback").textContent = reduced.matches ? "系统已开启减少动态效果，内容会立即显示。" : preset.text;
+    running?.cancel();
+    surface.dataset.effect = effect;
+    surface.innerHTML = effect === "page"
+      ? "<h2>分类</h2><ul><li>电影</li><li>剧集</li><li>动画</li></ul>"
+      : "<h2>选择片源</h2><ul><li>青岚剧场</li><li>北岸剧集</li><li>森屿影库</li></ul>";
+    if (level.value === "off" || reduced.matches) return;
+    const [distance, duration] = preset[effect];
+    const translate = effect === "page" ? `translateX(${distance}px)` : `translateY(${distance}px) scale(${preset.scale ?? 1})`;
+    running = surface.animate([{ opacity: preset.opacity, transform: distance ? translate : "none" }, { opacity: 1, transform: "none" }],
+      { duration, easing: "cubic-bezier(.23, 1, .32, 1)" });
+  }
+  document.querySelector(".buttons").onclick = event => {
+    const button = event.target.closest("[data-effect]");
+    if (!button) return;
+    effect = button.dataset.effect;
+    for (const element of event.currentTarget.querySelectorAll("button")) element.setAttribute("aria-pressed", element === button);
+    show();
+  };
+  level.onchange = show;
+  document.getElementById("replay").onclick = show;
+  reduced.addEventListener("change", show);
+  show();
+</script>
+</html>

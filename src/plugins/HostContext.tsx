@@ -21,7 +21,7 @@ function readPreferences(): Preferences {
   } catch { return defaults; }
 }
 const Ctx = createContext<{
-  plugins: InstalledPlugin[]; sources: InstalledPlugin[]; library: LibraryEntry[]; error: string; ready: boolean;
+  plugins: InstalledPlugin[]; sources: InstalledPlugin[]; discoverySources: InstalledPlugin[]; library: LibraryEntry[]; error: string; ready: boolean;
   reload: () => Promise<void>; refreshLibrary: () => Promise<void>; prefs: Preferences; setPrefs: (p: Partial<Preferences>) => void;
   setPluginOrder: (previous: string[], next: string[]) => void;
   put: (pluginId: string, item: MediaItem, changes?: { favorite?: boolean; tracking?: boolean; latestLabel?: string }) => Promise<void>;
@@ -34,7 +34,6 @@ export const libraryKey = (pluginId: string, mediaId: string) => JSON.stringify(
 export function HostProvider({ children }: { children: React.ReactNode }) {
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([]), [library, setLibrary] = useState<LibraryEntry[]>([]), [error, setError] = useState(""), [ready, setReady] = useState(false);
   const [prefs, setPreferences] = useState<Preferences>(readPreferences);
-  const sourceChecks = useSourceChecks(setPlugins, prefs.sourceCheckConcurrency);
   const [authPrompt, setAuthPrompt] = useState<{ id: string; message: string } | null>(null);
   const [updates, setUpdates] = useState(emptyUpdateState), startup = useRef<Promise<UpdateState> | null>(null), updateBusy = useRef(false);
   const refreshUpdates = useCallback(async () => { setUpdates(await pluginCommand<UpdateState>("updates.state")); }, []);
@@ -70,6 +69,7 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
     try { setPlugins(await pluginCommand<InstalledPlugin[]>("list")); setError(""); }
     catch (e) { setError(pluginError(e)); } finally { setReady(true); }
   }, []);
+  const sourceChecks = useSourceChecks(setPlugins, prefs.sourceCheckConcurrency, reload);
   useEffect(() => {
     void reload(); void refreshLibrary().catch(e => setError(pluginError(e)));
     const changed = () => { clearMetadataCache(); void reload(); void refreshLibrary().catch(e => setError(pluginError(e))); };
@@ -80,6 +80,7 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
   const sources = useMemo(() => plugins.filter(p => p.enabled && p.meta.kind !== "resolver" && ["ready", "unloaded"].includes(p.status) && (prefs.mature || !p.meta.mature)).sort((a,b) => {
     const index = (id: string) => { const n=prefs.order.indexOf(id);return n<0?10000:n; }; return index(a.meta.id)-index(b.meta.id);
   }), [plugins, prefs]);
+  const discoverySources = useMemo(() => sources.filter(source => !source.sourceInvalid), [sources]);
   const put = useCallback(async (pluginId: string, item: MediaItem, changes = {}) => { await pluginCommand("library.put", { pluginId, item, ...changes }); await refreshLibrary(); }, [refreshLibrary]);
-  return <Ctx.Provider value={{ plugins, sources, library, error, ready, reload, refreshLibrary, prefs, setPrefs, setPluginOrder, put, authPrompt, clearAuth: () => setAuthPrompt(null), updates, refreshUpdates, sourceChecks }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ plugins, sources, discoverySources, library, error, ready, reload, refreshLibrary, prefs, setPrefs, setPluginOrder, put, authPrompt, clearAuth: () => setAuthPrompt(null), updates, refreshUpdates, sourceChecks }}>{children}</Ctx.Provider>;
 }

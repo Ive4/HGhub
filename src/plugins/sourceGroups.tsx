@@ -25,9 +25,9 @@ export function SourceTypeLabel({ type }: { type: SourceType }) {
 }
 
 export const sourceCheckLabels: Record<SourceCheck["state"], string> = {
-  available: "可浏览",
+  available: "抽查通过",
   review: "待复测",
-  unavailable: "失效",
+  unavailable: "确认失效",
 };
 
 export function SourceCheckLabel({ check }: { check: SourceCheck }) {

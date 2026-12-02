@@ -1,7 +1,39 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { IClose, IPlayF, IStar, IStarF, Logo } from "../icons";
 import { registerBackHandler } from "../back";
+import { animateEntrance, dialogTransform, pointerMotion, UI_EASE_OUT } from "../motion";
 import type { MediaDetail, MediaItem } from "./protocol";
+
+function animateDetailExit(dialog: HTMLDialogElement, duration: number, transform: string) {
+  const bounds = dialog.getBoundingClientRect();
+  const layer = document.createElement("div");
+  layer.className = "hg-detail-exit";
+  layer.inert = true;
+  layer.setAttribute("aria-hidden", "true");
+
+  // Keep a visual copy while the live dialog closes and releases focus immediately.
+  const panel = document.createElement("div");
+  panel.className = "hg-detail-sheet hg-detail-exit-panel";
+  Object.assign(panel.style, {
+    left: `${bounds.left}px`, top: `${bounds.top}px`,
+    width: `${bounds.width}px`, height: `${bounds.height}px`,
+  });
+  panel.append(dialog.firstElementChild!.cloneNode(true));
+  panel.querySelectorAll("[id]").forEach(element => element.removeAttribute("id"));
+  const scroll = dialog.querySelector(".hg-detail-scroll")!;
+  const scrim = document.createElement("div");
+  scrim.className = "hg-detail-exit-scrim";
+  const opacity = getComputedStyle(dialog).opacity;
+  const scrimOpacity = getComputedStyle(dialog, "::backdrop").opacity;
+  layer.append(scrim, panel);
+  dialog.closest(".win-root")!.append(layer);
+  panel.querySelector(".hg-detail-scroll")!.scrollTop = scroll.scrollTop;
+
+  const timing = { duration, easing: UI_EASE_OUT, fill: "both" } as const;
+  const exit = panel.animate([{ opacity, transform: "none" }, { opacity: 0, transform }], timing);
+  scrim.animate([{ opacity: scrimOpacity }, { opacity: 0 }], timing);
+  exit.onfinish = () => layer.remove();
+}
 
 /** The same decision surface is used by discovery, search and the library. */
 export default function MediaDetailSheet({ item, poster, source, favorite, onFavorite, onClose, onPlay, playLabel, busy, error, onRetry, children }: {
@@ -12,19 +44,37 @@ export default function MediaDetailSheet({ item, poster, source, favorite, onFav
   const ref = useRef<HTMLDialogElement>(null), close = useRef(onClose);
   close.current = onClose;
   const [expanded, setExpanded] = useState(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current!;
+    dialog.closest(".win-root")?.querySelector(".hg-detail-exit")?.remove();
     dialog.showModal();
     const unregister = registerBackHandler(() => { close.current(); return true; });
-    return () => { unregister(); dialog.close(); };
+    let entrance: Animation | undefined;
+    const preset = pointerMotion(dialog);
+    if (preset) {
+      dialog.dataset.motion = "enter";
+      entrance = animateEntrance(dialog, { preset, effect: "dialog" });
+    }
+    return () => {
+      delete dialog.dataset.motion;
+      entrance?.cancel();
+      unregister();
+      dialog.close();
+    };
   }, []);
+  const dismiss = (pointer: boolean) => {
+    const dialog = ref.current!;
+    const preset = pointer && pointerMotion(dialog);
+    if (preset) animateDetailExit(dialog, preset.dialogExit, dialogTransform(preset));
+    onClose();
+  };
   return <dialog ref={ref} className="hg-detail-sheet" aria-labelledby="hg-detail-title"
-    onCancel={e => { e.preventDefault(); onClose(); }} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    onCancel={e => { e.preventDefault(); onClose(); }} onClick={e => { if (e.target === e.currentTarget) dismiss(e.detail > 0); }}>
     <div className="hg-detail-frame">
       <div className="hg-sheet-handle"/>
       <header className="hg-detail-heading"><h2 id="hg-detail-title">作品详情</h2><div>
         <button aria-label={favorite ? "取消本地收藏" : "本地收藏"} aria-pressed={favorite} onClick={onFavorite} disabled={!item}>{favorite ? <IStarF size={23}/> : <IStar size={23}/>}</button>
-        <button aria-label="关闭详情" onClick={onClose} autoFocus><IClose size={22}/></button>
+        <button aria-label="关闭详情" onClick={e => dismiss(e.detail > 0)} autoFocus><IClose size={22}/></button>
       </div></header>
       <div className="hg-detail-scroll">
         <div className="hg-detail-hero"><div className="hg-detail-cover">{poster ? <img src={poster} alt=""/> : <Logo size={36}/>}</div>

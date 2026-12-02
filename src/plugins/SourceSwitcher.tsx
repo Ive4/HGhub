@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { registerBackHandler } from "../back";
+import { isTv } from "../environment";
 import { useHost, type LibraryEntry, type LocalProgress } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
@@ -19,7 +21,7 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, getPos
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [progressReady, setProgressReady] = useState(false);
   const [pages, setPages] = useState<Record<string, Page<MediaItem>>>({});
   const commitLock = useRef(false), dialog = useRef<HTMLDivElement>(null);
-  const available = host.sources.filter(p => p.meta.id !== plugin.meta.id && p.methods.includes("media.getDetail"));
+  const available = host.discoverySources.filter(p => p.meta.id !== plugin.meta.id && p.methods.includes("media.getDetail"));
   const searchable = available.filter(p => p.methods.includes("search.search"));
   const availableIds = available.map(p => p.meta.id + p.revision).join("|");
   const search = async (p: InstalledPlugin, n: number, cursor?: string) => {
@@ -46,6 +48,10 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, getPos
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
+    const unregister = isTv ? registerBackHandler(() => {
+      if (!commitLock.current) onClose();
+      return true;
+    }, 30) : undefined;
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") { e.stopImmediatePropagation(); if (!commitLock.current) onClose(); }
       if (e.key === "Tab") {
@@ -56,7 +62,7 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, getPos
       }
     };
     window.addEventListener("keydown", key, true);
-    return () => { window.removeEventListener("keydown", key, true); previous?.focus(); };
+    return () => { unregister?.(); window.removeEventListener("keydown", key, true); previous?.focus(); };
   }, []);
   const choose = async (hit: SourceCandidate) => {
     const n = ++targetEpoch.current; setChosen(hit); setTarget(null); setEpisodeKey(""); setUsePosition(false); setError(""); setBusy(true);

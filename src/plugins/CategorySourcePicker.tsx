@@ -10,16 +10,12 @@ function sourceItem(plugin: InstalledPlugin) {
     id: plugin.meta.id,
     label: plugin.meta.name,
     glyph: Array.from(plugin.meta.name)[0],
-    detail: plugin.sourceCheck?.state === "unavailable" ? "失效" : undefined,
   };
 }
 
-export default function CategorySourcePicker({ plugins, selectedId, unavailableCount, showUnavailable, onVisibility, onSelect }: {
+export default function CategorySourcePicker({ plugins, selectedId, onSelect }: {
   plugins: InstalledPlugin[];
   selectedId: string;
-  unavailableCount: number;
-  showUnavailable: boolean;
-  onVisibility: (value: boolean) => void;
   onSelect: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -100,10 +96,6 @@ export default function CategorySourcePicker({ plugins, selectedId, unavailableC
               select(items[0].id, "direct");
             }
           }}/>
-        {unavailableCount > 0 && <label className="category-show-unavailable">
-          <input type="checkbox" checked={showUnavailable} onChange={event => onVisibility(event.target.checked)}/>
-          显示失效源（{unavailableCount}）
-        </label>}
       </>}
     </div>
     <SourceStrip items={items} selectedId={selectedId} label="分类片源" filter={term} onSelect={select}/>
@@ -129,12 +121,11 @@ export default function CategorySourcePicker({ plugins, selectedId, unavailableC
           <div className="category-overview-list" ref={overviewList}>
             {activeGroup.plugins.length ? <div className="category-overview-grid">
               {activeGroup.plugins.map(plugin => {
-                const { id, label, glyph, detail } = sourceItem(plugin);
+                const { id, label, glyph } = sourceItem(plugin);
                 return <button type="button" className="category-overview-choice" key={id} title={label}
                   aria-pressed={id === selectedId} onClick={event => { closeOverview(event.detail > 0); select(id, "direct"); }}>
                   {glyph && <span className="source-strip-glyph" aria-hidden="true">{glyph}</span>}
                   <span className="source-strip-name">{label}</span>
-                  {detail && <span className="source-strip-detail">{detail}</span>}
                 </button>;
               })}
             </div> : <p className="hpp-muted">暂无可选片源</p>}

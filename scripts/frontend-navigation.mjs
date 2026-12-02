@@ -20,7 +20,16 @@ export async function openRecommendations(page, name) {
 export const installedTab = page => page.getByRole("navigation", { name: "插件中心分栏" }).getByRole("button", { name: /^已安装/ }).click();
 export async function importTab(page, kind) {
   await page.getByRole("navigation", { name: "插件中心分栏" }).getByRole("button", { name: /^导入与(列表)?订阅$/ }).click();
-  if (kind) await page.getByRole("radio", { name: kind, exact: true }).check();
+  if (kind) await page.getByRole("combobox", { name: "来源类型", exact: true }).selectOption({ label: kind });
+}
+
+export async function pasteSource(page, source) {
+  const input = page.getByRole("textbox", { name: "来源内容", exact: true });
+  if (!await input.isVisible()) await page.locator("summary").filter({ hasText: "粘贴内容" }).click();
+  await input.fill(source);
+  await page.getByRole("button", { name: "读取内容", exact: true }).click();
+  await page.getByRole("button", { name: "导入所选（1）", exact: true }).click();
+  await page.getByRole("region", { name: "插件导入结果" }).waitFor();
 }
 
 export async function playerPanel(page, panel) {

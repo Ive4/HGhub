@@ -15,6 +15,44 @@ use std::{
 
 const SOURCE: &str = include_str!("fixtures/synthetic.js");
 
+#[tokio::test]
+async fn automatic_read_previews_mixed_content_and_only_installs_after_confirmation() {
+    use hghub_hpp::ipc::dispatch;
+    let dir = tempfile::tempdir().unwrap();
+    let opaque_plugin = "content://documents/download";
+    let mislabeled_config = "content://documents/config.js";
+    let unknown = "content://documents/html";
+    let manager = Arc::new(PluginManager::open(dir.path().into()).unwrap()
+        .with_document_reader(Arc::new(Documents(HashMap::from([
+            (opaque_plugin.into(), SOURCE.as_bytes().to_vec()),
+            (mislabeled_config.into(), json!({"sites":[{"key":"demo","name":"Box","type":1,"api":"https://fixture.example/api"}]}).to_string().into_bytes()),
+            (unknown.into(), b"<html>download page</html>".to_vec()),
+        ])))));
+    let preview = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind":"auto","locations":[opaque_plugin,mislabeled_config,unknown],"requestId":"auto-mixed"
+    })).await.unwrap();
+    let rows = preview["items"].as_array().unwrap();
+    assert_eq!(rows[0]["kind"], "hpp");
+    assert_eq!(rows[1]["kind"], "tvbox");
+    assert!(rows[2]["error"].is_object());
+    assert!(manager.list().await.is_empty());
+    let ambiguous = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind":"auto","content":"{\"sites\":[],\"plugins\":[]}","requestId":"auto-ambiguous"
+    })).await.unwrap();
+    assert!(ambiguous["items"][0]["error"]["message"].as_str().unwrap().contains("手动选择"));
+    let paste = dispatch(&manager, "distribution.preview".into(), json!({
+        "kind":"auto","content":SOURCE,"requestId":"auto-paste"
+    })).await.unwrap();
+    assert_eq!(paste["items"][0]["kind"], "hpp");
+    assert!(manager.list().await.is_empty());
+    let report = dispatch(&manager, "distribution.apply".into(), json!({
+        "token":paste["token"],"selected":[paste["items"][0]["key"]],"requestId":"auto-install","installOnly":true
+    })).await.unwrap();
+    assert_eq!(report["items"][0]["plugin"]["meta"]["id"], "fixture.source");
+    assert_eq!(report["items"][0]["plugin"]["enabled"], false);
+    assert!(report["items"][0]["plugin"]["origin"].is_null());
+}
+
 struct Documents(HashMap<String, Vec<u8>>);
 impl hghub_hpp::manager::DocumentReader for Documents {
     fn read(&self, location: &str, limit: usize) -> hghub_hpp::Result<Vec<u8>> {
@@ -1704,7 +1742,7 @@ async fn kazumi_share_link_and_pasted_rule_have_the_same_identity() {
     use base64::{engine::general_purpose::STANDARD, Engine};
 
     let data = tempfile::tempdir().unwrap();
-    let manager = PluginManager::open(data.path().into()).unwrap();
+    let manager = Arc::new(PluginManager::open(data.path().into()).unwrap());
     let rule = json!({
         "name":"分享规则","version":"1.0","baseURL":"https://example.com",
         "searchURL":"https://example.com/?q=@keyword","searchList":"//a",
@@ -1716,13 +1754,17 @@ async fn kazumi_share_link_and_pasted_rule_have_the_same_identity() {
         .unwrap();
     let link = format!("kazumi://{}", STANDARD.encode(rule.to_string()));
     let shared = manager
-        .preview_import(ImportKind::Kazumi, vec![link], "share")
+        .preview_import(ImportKind::Kazumi, vec![link.clone()], "share")
         .await
         .unwrap();
     assert!(pasted.items[0].error.is_none());
     assert!(shared.items[0].error.is_none());
     assert_eq!(shared.items[0].name, "分享规则");
     assert_eq!(shared.items[0].id, pasted.items[0].id);
+    let detected = hghub_hpp::ipc::dispatch(&manager, "distribution.preview".into(),
+        json!({"kind":"auto","locations":[link],"requestId":"share-auto"})).await.unwrap();
+    assert_eq!(detected["items"][0]["kind"], "kazumi");
+    assert_eq!(detected["items"][0]["id"], shared.items[0].id);
 }
 
 #[tokio::test]

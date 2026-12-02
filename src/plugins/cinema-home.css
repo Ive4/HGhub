@@ -10,6 +10,29 @@
 }
 .cinema-home-stage { position: relative; flex: 1 0 100%; min-height: 0; }
 .cinema-home.has-history .cinema-home-stage { flex-basis: 70%; min-height: 280px; }
+@supports (overlay: auto) and (transition-behavior: allow-discrete) {
+  @media (prefers-reduced-motion: no-preference) {
+    .hpp-source-picker[data-motion],
+    .hpp-source-picker[data-motion]::backdrop {
+      --picker-duration: var(--hg-dialog-exit);
+      --picker-ease: cubic-bezier(.23, 1, .32, 1);
+      opacity: 0;
+      transition: opacity var(--picker-duration) var(--picker-ease),
+        transform var(--picker-duration) var(--picker-ease),
+        display var(--picker-duration) allow-discrete,
+        overlay var(--picker-duration) allow-discrete;
+    }
+    .hpp-source-picker[data-motion] { transform: var(--hg-dialog-transform); }
+    .hpp-source-picker[data-motion][open],
+    .hpp-source-picker[data-motion][open]::backdrop { --picker-duration: var(--hg-dialog-enter); opacity: 1; }
+    .hpp-source-picker[data-motion][open] { transform: none; }
+    .hpp-source-picker:not([open]), .hpp-source-picker:not([open])::backdrop { pointer-events: none; }
+    @starting-style {
+      .hpp-source-picker[data-motion][open] { opacity: var(--hg-dialog-opacity); transform: var(--hg-dialog-transform); }
+      .hpp-source-picker[data-motion][open]::backdrop { opacity: 0; }
+    }
+  }
+}
 .cinema-home-empty {
   height: 100%; display: flex; flex-direction: column; align-items: center;
   justify-content: center; gap: 14px; background: radial-gradient(ellipse at top,#353535,#101010 72%);

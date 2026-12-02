@@ -65,16 +65,17 @@ const destinations: { key: Tab | "settings"; label: string; Icon: typeof IHome }
   { key: "settings", label: "设置", Icon: ISettings },
 ];
 
-export function MainNavigation({ mobile = false }: { mobile?: boolean }) {
+export function MainNavigation({ mobile = false, tv = false, onManage }: { mobile?: boolean; tv?: boolean; onManage?: () => void }) {
   const { tab, stack, setTab, openSettings } = useStore();
   const active = stack.some(page => page.kind === "settings") ? "settings" : tab;
-  return <nav aria-label="主导航" className={mobile ? "hg-main-nav hg-tabbar" : "hg-main-nav hg-desktop-nav"}>
-    {destinations.map(({ key, label, Icon }) =>
+  return <nav aria-label="主导航" className={tv ? "hg-tv-nav" : mobile ? "hg-main-nav hg-tabbar" : "hg-main-nav hg-desktop-nav"}>
+    {destinations.filter(({ key }) => !tv || key !== "settings").map(({ key, label, Icon }) =>
       <button key={key} aria-label={label} title={label}
         aria-current={active === key ? "page" : undefined}
         onClick={() => key === "settings" ? openSettings() : setTab(key)}>
-        <Icon size={21} aria-hidden="true"/>
+        {tv ? (key === "profile" ? "片库" : label) : <Icon size={21} aria-hidden="true"/>}
       </button>
     )}
+    {tv && <><button onClick={onManage}>插件中心</button><button aria-label="设置" onClick={openSettings}><ISettings size={20}/></button></>}
   </nav>;
 }

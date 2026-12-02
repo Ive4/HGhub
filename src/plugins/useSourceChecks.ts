@@ -18,14 +18,15 @@ export interface SourceCheckProgress {
 }
 
 export const canCheckSource = (plugin: InstalledPlugin) => plugin.enabled && plugin.meta.kind !== "resolver";
+export const canScanSource = (plugin: InstalledPlugin) => canCheckSource(plugin) && !plugin.sourceInvalid;
 
-export function useSourceChecks(setPlugins: Dispatch<SetStateAction<InstalledPlugin[]>>, concurrency: number) {
+export function useSourceChecks(setPlugins: Dispatch<SetStateAction<InstalledPlugin[]>>, concurrency: number, reload: () => Promise<void>) {
   const request = usePluginRequests();
   const active = useRef<{ stopped: boolean } | null>(null);
   const [progress, setProgress] = useState<SourceCheckProgress | null>(null);
 
-  const run = useCallback(async (plugins: InstalledPlugin[], scope: SourceCheckScope) => {
-    const targets = plugins.filter(canCheckSource);
+  const run = useCallback(async (plugins: InstalledPlugin[], scope: SourceCheckScope, query?: string) => {
+    const targets = plugins.filter(scope.kind === "plugin" ? canCheckSource : canScanSource);
     if (active.current || !targets.length) return;
 
     const operation = { stopped: false };
@@ -44,10 +45,9 @@ export function useSourceChecks(setPlugins: Dispatch<SetStateAction<InstalledPlu
         inFlight.add(id);
         report(true);
         try {
-          const result = await request<{ revision: string; check: SourceCheck }>("source.check", { id });
-          setPlugins(old => old.map(p => p.meta.id === id && p.revision === result.revision
-            ? { ...p, sourceCheck: result.check }
-            : p));
+          const result = await request<{ revision: string; check: SourceCheck }>("source.check", { id, query });
+          if (!operation.stopped) setPlugins(old => old.map(p => p.meta.id === id && p.revision === result.revision
+            ? { ...p, sourceCheck: result.check } : p));
         } catch (failure) {
           if (!operation.stopped && !(failure && typeof failure === "object" && "code" in failure && failure.code === "CANCELLED")) {
             error ||= plugin.meta.name + " · " + pluginError(failure);
@@ -59,9 +59,10 @@ export function useSourceChecks(setPlugins: Dispatch<SetStateAction<InstalledPlu
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, worker));
+    await reload();
     active.current = null;
     report(false);
-  }, [concurrency, request, setPlugins]);
+  }, [concurrency, reload, request, setPlugins]);
 
   const stop = useCallback(() => {
     if (!active.current || active.current.stopped) return;

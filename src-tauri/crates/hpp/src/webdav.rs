@@ -109,7 +109,28 @@ impl WebDav {
         })
     }
 
-    pub(crate) async fn test(&self) -> Result<()> {
+    pub(crate) async fn test(&self, create_directory: bool) -> Result<()> {
+        let mut status = self.directory_status().await?;
+        if status == StatusCode::NOT_FOUND && create_directory {
+            let mkcol = Method::from_bytes(b"MKCOL").expect("MKCOL is a valid HTTP method");
+            let response = self
+                .request(mkcol, &self.directory)
+                .send()
+                .await
+                .map_err(network_error)?;
+            match response.status() {
+                StatusCode::CREATED => return Ok(()),
+                StatusCode::METHOD_NOT_ALLOWED => status = self.directory_status().await?,
+                status => return Err(status_error("创建同步目录", status)),
+            }
+        }
+        if status == StatusCode::MULTI_STATUS {
+            return Ok(());
+        }
+        Err(status_error("目录检查", status))
+    }
+
+    async fn directory_status(&self) -> Result<StatusCode> {
         let propfind = Method::from_bytes(b"PROPFIND").expect("PROPFIND is a valid HTTP method");
         let response = self
             .request(propfind, &self.directory)
@@ -119,10 +140,7 @@ impl WebDav {
             .send()
             .await
             .map_err(network_error)?;
-        if response.status() == StatusCode::MULTI_STATUS {
-            return Ok(());
-        }
-        Err(status_error("目录检查", response.status()))
+        Ok(response.status())
     }
 
     pub(crate) async fn read(&self) -> Result<Option<RemoteFile>> {
@@ -243,6 +261,7 @@ mod tests {
     use axum::response::IntoResponse;
     use axum::Router;
     use reqwest::header::{AUTHORIZATION, LOCATION};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
@@ -255,17 +274,30 @@ mod tests {
     #[tokio::test]
     async fn creates_and_overwrites_only_the_previewed_remote_version() {
         let remote = Arc::new(Mutex::new(None::<(&str, Vec<u8>)>));
+        let directory_exists = Arc::new(AtomicBool::new(false));
         let (url, server) = serve(Router::new().fallback({
             let remote = remote.clone();
+            let directory_exists = directory_exists.clone();
             move |request: Request| {
                 let remote = remote.clone();
+                let directory_exists = directory_exists.clone();
                 async move {
                     let (parts, body) = request.into_parts();
                     assert_eq!(parts.headers[AUTHORIZATION], "Basic YmFja3VwOnNlY3JldA==");
                     if parts.method == "PROPFIND" {
                         assert_eq!(parts.uri.path(), "/dav%20folder/");
                         assert_eq!(parts.headers["depth"], "0");
-                        return StatusCode::MULTI_STATUS.into_response();
+                        return if directory_exists.load(Ordering::Relaxed) {
+                            StatusCode::MULTI_STATUS
+                        } else {
+                            StatusCode::NOT_FOUND
+                        }
+                        .into_response();
+                    }
+                    if parts.method == "MKCOL" {
+                        assert_eq!(parts.uri.path(), "/dav%20folder/");
+                        assert!(!directory_exists.swap(true, Ordering::Relaxed));
+                        return StatusCode::CREATED.into_response();
                     }
                     assert_eq!(parts.uri.path(), "/dav%20folder/hghub-plugin-config.json");
                     let body = to_bytes(body, 1024).await.unwrap();
@@ -305,7 +337,9 @@ mod tests {
         })
         .unwrap();
 
-        dav.test().await.unwrap();
+        assert_eq!(dav.test(false).await.unwrap_err().code, "WEBDAV_HTTP");
+        dav.test(true).await.unwrap();
+        dav.test(true).await.unwrap();
         assert!(dav.read().await.unwrap().is_none());
         dav.write(br#"{"title":"initial"}"#.to_vec(), None)
             .await
@@ -359,7 +393,7 @@ mod tests {
             };
             let dav = WebDav::new(connection).unwrap();
             let error = if path == "dav-redirect" {
-                dav.test().await.unwrap_err()
+                dav.test(false).await.unwrap_err()
             } else {
                 dav.read().await.err().unwrap()
             };

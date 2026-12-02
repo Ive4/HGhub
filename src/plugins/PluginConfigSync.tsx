@@ -31,7 +31,7 @@ const operationLabels = {
 };
 const connectionKey = "hpp.webdav.connection";
 const nutstoreRoot = "https://dav.jianguoyun.com/dav/";
-const defaultDirectory = nutstoreRoot + "我的坚果云/";
+const defaultDirectory = nutstoreRoot + "HGhub/";
 
 function readCredentials(): Credentials {
   try {
@@ -128,7 +128,7 @@ export default function PluginConfigSync({ busy, setBusy }: { busy: boolean; set
   const usesNutstore = connection.url.startsWith(nutstoreRoot);
   const testConnection = () => run("test", async () => {
     setConnected(false);
-    await pluginCommand("sync.test", connection);
+    await pluginCommand("sync.test", { ...connection, createDirectory: connection.url === defaultDirectory });
     setConnected(true);
     try {
       localStorage.setItem(connectionKey, JSON.stringify({ url: connection.url, username: connection.username }));
@@ -164,13 +164,13 @@ export default function PluginConfigSync({ busy, setBusy }: { busy: boolean; set
 
   return <section id="plugin-config-sync" className="plugin-config-sync" aria-label="WebDAV 同步">
     <h2 ref={title} tabIndex={-1}>WebDAV 同步</h2>
-    <form autoComplete="off" onSubmit={event => { event.preventDefault(); if (!busy && !preview) void testConnection(); }}>
-      <label>WebDAV 目录<input type="url" placeholder={defaultDirectory} value={credentials.url} disabled={busy} required
+    <form autoComplete="off" onSubmit={event => { event.preventDefault(); if (!busy && !preview && connection.url) void testConnection(); }}>
+      <label>WebDAV 地址<input type="url" placeholder={defaultDirectory} value={credentials.url} disabled={busy} required
         onChange={event => changeCredential("url", event.target.value)}/></label>
-      <label>用户名<input value={credentials.username} placeholder={usesNutstore ? "坚果云账号邮箱" : undefined}
-        disabled={busy} onChange={event => changeCredential("username", event.target.value)}/></label>
-      <label>密码<input type="password" value={credentials.password} placeholder={usesNutstore ? "坚果云第三方应用密码" : undefined}
-        disabled={busy} onChange={event => changeCredential("password", event.target.value)}/></label>
+      <label>{usesNutstore ? "坚果云账号邮箱" : "WebDAV 账号"}<input type={usesNutstore ? "email" : "text"} value={credentials.username}
+        disabled={busy} required={usesNutstore} onChange={event => changeCredential("username", event.target.value)}/></label>
+      <label>{usesNutstore ? "坚果云第三方应用密码" : "WebDAV 密码"}<input type="password" value={credentials.password}
+        disabled={busy} required={usesNutstore} onChange={event => changeCredential("password", event.target.value)}/></label>
       <fieldset className="hpp-import-type plugin-sync-mode" disabled={busy} aria-describedby="plugin-sync-mode-description">
         <legend>同步方式</legend>
         <label><input type="radio" name="webdav-sync-mode" value="merge" checked={mode === "merge"} onChange={() => changeMode("merge")}/>合并</label>

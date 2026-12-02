@@ -54,15 +54,18 @@ export async function testPluginSync({ page, dispatch, root, report }) {
     await page.getByRole("button", { name: "WebDAV 同步", exact: true }).click();
     const panel = page.getByRole("region", { name: "WebDAV 同步" });
     assert.equal(await panel.getByRole("radio", { name: "合并", exact: true }).isChecked(), true);
-    assert.equal(await panel.getByLabel("WebDAV 目录").inputValue(), "https://dav.jianguoyun.com/dav/我的坚果云/");
+    assert.equal(await panel.getByLabel("WebDAV 地址").isVisible(), true);
+    assert.equal(await panel.getByLabel("WebDAV 地址").inputValue(), "https://dav.jianguoyun.com/dav/HGhub/");
+    assert.equal(await panel.getByLabel("坚果云账号邮箱").isVisible(), true);
+    assert.equal(await panel.getByLabel("坚果云第三方应用密码").isVisible(), true);
     const directory = `http://127.0.0.1:${server.address().port}/dav/`;
-    await panel.getByLabel("WebDAV 目录").fill(directory);
-    await panel.getByLabel("用户名").fill("dav");
-    await panel.getByLabel("密码").fill("wrong");
+    await panel.getByLabel("WebDAV 地址").fill(directory);
+    await panel.getByLabel("WebDAV 账号").fill("dav");
+    await panel.getByLabel("WebDAV 密码").fill("wrong");
     await panel.getByRole("button", { name: "测试连接" }).click();
     await panel.getByRole("alert").waitFor();
     assert.equal(await panel.getByRole("button", { name: "上传本机配置" }).isEnabled(), false);
-    await panel.getByLabel("密码").fill("fixture");
+    await panel.getByLabel("WebDAV 密码").fill("fixture");
     await panel.getByRole("button", { name: "测试连接" }).click();
     await panel.getByText("连接成功", { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("hpp.webdav.connection"))), { url: directory, username: "dav" });
@@ -143,8 +146,8 @@ export async function testPluginSync({ page, dispatch, root, report }) {
     await openSync.click();
     await panel.waitFor({ state: "hidden" });
     await openSync.click();
-    assert.equal(await panel.getByLabel("WebDAV 目录").inputValue(), directory);
-    assert.equal(await panel.getByLabel("用户名").inputValue(), "dav");
+    assert.equal(await panel.getByLabel("WebDAV 地址").inputValue(), directory);
+    assert.equal(await panel.getByLabel("WebDAV 账号").inputValue(), "dav");
     report.passed.push("WebDAV UI defaults to merge, keeps remote-only groups, previews local changes and missing plugins, and supports confirmed overwrite in both directions");
   } finally {
     server.closeAllConnections();

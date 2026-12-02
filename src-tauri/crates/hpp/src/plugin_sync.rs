@@ -478,7 +478,11 @@ impl PluginManager {
         };
         let token = || params["token"].as_str().ok_or_else(expired);
         match action {
-            "test" => connection()?.test().await?,
+            "test" => {
+                connection()?
+                    .test(params["createDirectory"].as_bool().unwrap_or(false))
+                    .await?
+            }
             "upload.prepare" => {
                 let dav = connection()?;
                 let order = order()?;

@@ -28,6 +28,22 @@ struct WindowState {
     current: Mutex<CurrentWindow>,
 }
 
+pub fn activate_main(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let result = (|| -> tauri::Result<()> {
+        if window.is_minimized()? {
+            window.unminimize()?;
+        }
+        window.show()?;
+        window.set_focus()
+    })();
+    if let Err(error) = result {
+        eprintln!("无法激活主窗口：{error}");
+    }
+}
+
 pub fn restore(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let window = app
         .get_webview_window("main")

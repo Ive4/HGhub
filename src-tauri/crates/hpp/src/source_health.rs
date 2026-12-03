@@ -322,25 +322,28 @@ impl PluginManager {
         id: &str,
         request_id: &str,
         query: Option<&str>,
+        timeout: Duration,
     ) -> Result<SourceCheckUpdate> {
         let operation = self.distribution.begin(request_id)?;
         let query = query.map(str::trim).filter(|value| !value.is_empty());
         if query.is_some_and(|value| value.chars().count() > 200) {
             return Err(PluginError::invalid("检测片名不能超过 200 字"));
         }
+        let deadline = tokio::time::Instant::now() + timeout;
         let (revision, methods, load_error) = {
             let plugin = self.get(id).await?;
             let mut p = plugin.lock().await;
             if !p.entry.effective_enabled() || p.entry.meta.kind == "resolver" {
                 return Err(PluginError::invalid("只能检测未禁用的内容源"));
             }
-            tokio::select! {
+            let loaded = tokio::select! {
                 biased;
                 _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
-                _ = self.initialize_if_needed(&mut p) => {}
-            }
+                result = tokio::time::timeout_at(deadline, self.initialize_if_needed(&mut p)) => result,
+            };
             let info = Self::info(&p);
-            (info.revision, info.methods, info.error)
+            let error = if loaded.is_err() { Some(PluginError::timeout()) } else { info.error };
+            (info.revision, info.methods, error)
         };
         let mut samples = Samples {
             entries: vec![],
@@ -355,10 +358,10 @@ impl PluginManager {
             tokio::select! {
                 biased;
                 _ = operation.cancel.cancelled() => return Err(PluginError::cancelled()),
-                result = tokio::time::timeout(Duration::from_secs(24),
+                result = tokio::time::timeout_at(deadline,
                     self.sample_source(id, request_id, &methods, query, &mut samples)) => {
                     if result.is_err() {
-                        samples.entries.push(("检测预算".into(), Err(PluginError::timeout()), false));
+                        samples.entries.push(("检测超时".into(), Err(PluginError::timeout()), false));
                     }
                 }
             }

@@ -1,19 +1,17 @@
 @import "tailwindcss";
 
-/* ===================================================================
-   与设计稿一致的 Fluent 色板：深色默认，浅色 html.theme-light
-   =================================================================== */
+/* Shared application surfaces and controls. */
 :root {
   color-scheme: dark;
   --p-canvas: #1a1a1a;
-  --p-bg: #202020;
-  --p-s1: #272727;
-  --p-s2: #2c2c2c;
+  --p-bg: var(--p-canvas);
+  --p-s1: #222222;
+  --p-s2: #2a2a2a;
   --p-s3: #343434;
   --p-s4: #3e3e3e;
   --p-on: #ffffff;
   --p-mut: #c5c5c5;
-  --p-dim: #8b8b8b;
+  --p-dim: #a0a0a0;
   --p-primary: #f5f5f5;
   --p-on-primary: #151515;
   --p-pc: #484848;
@@ -29,23 +27,46 @@
   --p-hover: rgba(255, 255, 255, .08);
   --p-tint: rgba(255, 255, 255, .12);
   --p-shadow: 0 28px 88px rgba(0, 0, 0, .45), 0 6px 20px rgba(0, 0, 0, .32);
+  --surface-border: rgba(255, 255, 255, .13);
+  --hg-panel-rim: inset 0 1px 0 rgba(255, 255, 255, .05);
+  --hg-page-title-size: clamp(24px, 2.5vw, 34px);
+  --hg-media-focus: #6be8f7;
+  --hg-focus: var(--hg-media-focus);
+  --hg-input-focus: rgba(255, 255, 255, .5);
+  --hg-media-on: #f5f5f5;
+  --hg-media-surface: #191919;
+  --hg-media-glass: rgba(25, 25, 25, .68);
+  --hg-media-edge: rgba(255, 255, 255, .27);
+  --hg-media-rim: inset 0 1px 0 rgba(255, 255, 255, .16);
+  --hg-media-button-tint: #262626d1;
+  --hg-media-button-glass: linear-gradient(145deg, #ffffff30, #ffffff08 58%, #0002), var(--hg-media-button-tint);
+  --hg-media-button-rim: inset 0 1px 0 #ffffff59, inset 0 0 0 1px #ffffff30, inset 0 -1px 2px #0004, 0 2px 6px #0003;
+  --hg-button-tint: #ffffff20;
+  --hg-button-glass: linear-gradient(145deg, #ffffff30, #ffffff08 58%, #0002), var(--hg-button-tint);
+  --hg-button-rim: var(--hg-media-button-rim);
+  --hg-button-blur: blur(14px) saturate(1.1);
+  --hg-quiet-button-sheen: linear-gradient(152deg, #ffffff17, #ffffff04 58%, #00000012);
+  --hg-quiet-button-tint: #ffffff09;
+  --hg-quiet-button-glass: var(--hg-quiet-button-sheen), var(--hg-quiet-button-tint);
+  --hg-quiet-button-rim: inset 0 1px 0 #ffffff20, inset 0 0 0 1px #ffffff15;
+  --hg-picker-tint: #242424f0;
   --r-sm: 8px; --r-md: 12px; --r-lg: 16px; --r-ctl: 999px;
   --nav-h: 64px;
 }
-.plat-windows { --r-sm: 4px; --r-md: 8px; --r-lg: 8px; --r-ctl: 4px; --nav-h: 0px; }
-.plat-macos { --r-sm: 6px; --r-md: 10px; --r-lg: 12px; --r-ctl: 6px; --nav-h: 0px; }
-.plat-ios { --r-sm: 10px; --r-md: 14px; --r-lg: 18px; --r-ctl: 999px; -webkit-touch-callout: none; }
+.plat-windows { --r-ctl: 4px; --nav-h: 0px; }
+.plat-macos { --r-ctl: 6px; --nav-h: 0px; }
+.plat-ios { -webkit-touch-callout: none; }
 html.theme-light {
   color-scheme: light;
   --p-canvas: #f3f3f3;
-  --p-bg: #f9f9f9;
+  --p-bg: var(--p-canvas);
   --p-s1: #ffffff;
   --p-s2: #f3f3f3;
   --p-s3: #e8e8e8;
   --p-s4: #dcdcdc;
   --p-on: #1a1a1a;
   --p-mut: #5c5c5c;
-  --p-dim: #8a8a8a;
+  --p-dim: #646464;
   --p-primary: #202020;
   --p-on-primary: #ffffff;
   --p-pc: #dedede;
@@ -61,6 +82,27 @@ html.theme-light {
   --p-hover: rgba(0, 0, 0, .05);
   --p-tint: rgba(0, 0, 0, .08);
   --p-shadow: 0 18px 48px rgba(0, 0, 0, .14), 0 2px 8px rgba(0, 0, 0, .06);
+  --surface-border: rgba(0, 0, 0, .13);
+  --hg-panel-rim: inset 0 1px 0 rgba(255, 255, 255, .85);
+  --hg-focus: #12677d;
+  --hg-input-focus: rgba(0, 0, 0, .48);
+  --hg-button-tint: #0000001c;
+  --hg-button-glass: linear-gradient(145deg, #ffffffb3, #ffffff30 58%, #0000000c), var(--hg-button-tint);
+  --hg-button-rim: inset 0 1px 0 #fffd, inset 0 0 0 1px #0000002b, inset 0 -1px 2px #0001, 0 2px 6px #0002;
+  --hg-quiet-button-sheen: linear-gradient(152deg, #ffffff87, #ffffff20 58%, #00000009);
+  --hg-quiet-button-tint: #00000008;
+  --hg-quiet-button-rim: inset 0 1px 0 #ffffffbc, inset 0 0 0 1px #00000019;
+  --hg-picker-tint: #f5f5f5f5;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root, html.theme-light {
+    --hg-button-tint: var(--p-s4);
+    --hg-media-button-tint: #353535;
+    --hg-button-blur: none;
+    --hg-quiet-button-tint: var(--p-s2);
+    --hg-picker-tint: var(--p-s1);
+  }
 }
 
 @theme inline {
@@ -101,6 +143,17 @@ body {
   user-select: none;
 }
 input, textarea { user-select: text; }
+
+@layer base {
+  input:not([type=checkbox]):not([type=radio]):not([type=range]):focus,
+  textarea:focus,
+  select:focus {
+    --hg-control-focus: var(--hg-input-focus);
+    outline: 2px solid var(--hg-control-focus);
+    outline-offset: 2px;
+  }
+}
+
 img, video { -webkit-user-drag: none; }
 button { cursor: pointer; font-family: inherit; }
 
@@ -197,7 +250,7 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   width: 44px; height: 30px; border: 0; background: transparent; color: var(--p-mut);
   display: inline-flex; align-items: center; justify-content: center; border-radius: 0;
 }
-.win-caption-buttons button:hover { background: var(--p-hover); color: var(--p-on); }
+.win-caption-buttons button:hover { background: var(--hg-button-glass); color: var(--p-on); }
 .win-caption-buttons .win-close:hover { background: #c42b1c; color: #fff; }
 
 .win-sidebar { width: 236px; flex: none; background: var(--p-bg); display: flex; flex-direction: column; }
@@ -369,12 +422,13 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 .player-control {
   height: 32px; min-width: 32px; padding: 0 8px; border-radius: 7px;
   display: inline-flex; align-items: center; justify-content: center;
-  color: #c8ced8; transition: background .16s, color .16s, transform .16s;
+  color: #c8ced8; background: var(--hg-media-button-glass); box-shadow: var(--hg-media-rim);
+  transition: background .16s, color .16s, transform .16s;
 }
-.player-control:hover { background: rgba(255,255,255,.09); color: #fff; }
+.player-control:hover { box-shadow: var(--hg-media-button-rim); color: #fff; }
 .player-control:active { transform: scale(.94); }
 .player-control:disabled { color: #5e6570; cursor: default; }
-.player-control.is-on { color: var(--p-primary); }
+.player-control.is-on { color: var(--hg-media-on); }
 .player-control.primary-play { color: #fff; }
 .player-control.primary-play svg { fill: currentColor; }
 .player-timecode {
@@ -399,7 +453,7 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   font-size: 12px; color: #c9d1dc;
 }
 .player-speed-menu button:hover { background: rgba(255,255,255,.07); color: #fff; }
-.player-speed-menu button[aria-checked="true"] { color: var(--p-primary); }
+.player-speed-menu button[aria-checked="true"] { color: var(--hg-media-on); }
 .player-volume { display: flex; align-items: center; }
 .player-volume-slider { width: 0; overflow: hidden; transition: width .2s ease; display: flex; align-items: center; }
 .player-volume:hover .player-volume-slider,
@@ -411,7 +465,7 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 /* 轨道单独画：滑块才和轨道同轴，不会上下错位 */
 .player-volume-slider input::-webkit-slider-runnable-track {
   height: 3px; border-radius: 99px;
-  background: linear-gradient(to right, var(--p-primary) var(--fill,70%), rgba(255,255,255,.2) var(--fill,70%));
+  background: linear-gradient(to right, var(--hg-media-on) var(--fill,70%), rgba(255,255,255,.2) var(--fill,70%));
 }
 .player-volume-slider input::-webkit-slider-thumb {
   -webkit-appearance: none; width: 10px; height: 10px; border-radius: 50%; background: #fff;
@@ -421,7 +475,7 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   height: 3px; border-radius: 99px; background: rgba(255,255,255,.2);
 }
 .player-volume-slider input::-moz-range-progress {
-  height: 3px; border-radius: 99px; background: var(--p-primary);
+  height: 3px; border-radius: 99px; background: var(--hg-media-on);
 }
 .player-volume-slider input::-moz-range-thumb {
   width: 10px; height: 10px; border: 0; border-radius: 50%; background: #fff;
@@ -437,6 +491,15 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 .player-root.is-idle .desktop-video-meta,
 .player-root.is-idle .desktop-browse-inline { opacity: 0; pointer-events: none; }
 
+[data-desktop-tv][data-input=keyboard] .player-root :is(.desktop-controls, .desktop-social, .desktop-video-meta, .desktop-browse-inline):focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+[data-desktop-tv][data-input=keyboard] .hg-player-ui button:focus {
+  outline: 2px solid var(--hg-media-focus);
+  outline-offset: 2px;
+}
+
 /* 进度条在淡出时仍保留命中区域，避免快速点击穿透到视频并触发暂停。
    仅激活播放页启用；其他隐藏按钮继续不接收点击。 */
 .player-root.is-idle .desktop-controls .desktop-seek.is-seekable { pointer-events: auto; }
@@ -448,13 +511,14 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
   background: rgba(255,255,255,.16); border-radius: 2px; overflow: hidden; transition: height .16s;
 }
 .desktop-seek-buffer { position: absolute; height: 100%; background: rgba(255,255,255,.22); }
-.desktop-seek-played { position: absolute; height: 100%; background: #f5f5f5; border-radius: inherit; }
+.desktop-seek-played { position: absolute; height: 100%; background: var(--hg-media-on); border-radius: inherit; }
 .desktop-seek:hover .desktop-seek-track, .desktop-seek:focus-within .desktop-seek-track { height: 4px; }
 .desktop-seek > input {
   -webkit-appearance: none; appearance: none; position: absolute; inset: 0;
   width: 100%; height: 100%; background: transparent; margin: 0; cursor: pointer; opacity: 0;
 }
-.desktop-seek:has(:focus-visible) .desktop-seek-track { outline: 1px solid #fff; outline-offset: 3px; }
+.desktop-seek:has(:focus-visible) .desktop-seek-track,
+[data-desktop-tv][data-input=keyboard] .desktop-seek:focus-within .desktop-seek-track { outline: 2px solid var(--hg-media-focus); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) {
   .desktop-seek-track { transition: none; }
 }
@@ -538,9 +602,8 @@ html.theme-light .article-body { color: rgba(20,24,30,.82); }
 .hg-ink-4 { color: rgba(255, 255, 255, .6); }
 .hg-gold  { color: #f3c969; }
 .hg-link  { color: #8fd0ff; }
-.hg-chip         { background: rgba(0, 0, 0, .45); color: #fff; }
-.hg-chip-strong  { background: rgba(0, 0, 0, .62); color: #fff; }
-.hg-chip:active  { background: rgba(0, 0, 0, .62); }
+.hg-chip, .hg-chip-strong { background: var(--hg-media-button-glass); color: #fff; box-shadow: var(--hg-media-rim); }
+.hg-chip-strong, .hg-chip:active { box-shadow: var(--hg-media-button-rim); }
 .hg-ov-shadow    { text-shadow: 0 1px 8px rgba(0, 0, 0, .7); }
 
 /* 安卓 WebView 点按会留下系统黄色焦点框，视频/底栏这类沉浸按钮一律去掉 */

@@ -1,16 +1,22 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { registerBackHandler } from "./back";
-import { isTv } from "./environment";
+import { tvTextInputs, type TvDirection } from "./remote/tvActions";
 
 const controls = "button, a[href], summary, input:not([type=hidden]), select, textarea, [tabindex='0']";
 const modals = "dialog[open], [role=dialog][aria-modal=true], [data-tv-modal]";
-const textInputs = "textarea, input:not([type]), input:is([type=text], [type=search], [type=url], [type=email], [type=password], [type=number], [type=tel])";
 const directions: Readonly<Record<string, readonly [boolean, number]>> = {
   ArrowLeft: [true, -1], ArrowRight: [true, 1],
   ArrowUp: [false, -1], ArrowDown: [false, 1],
 };
 
+export function isSelectPickerOpen(target: EventTarget | null) {
+  return target instanceof Element && CSS.supports("selector(select:open)") && target.closest("select:open") !== null;
+}
+
 function visible(element: HTMLElement) {
+  for (let details = element.closest("details:not([open])"); details; details = details.parentElement?.closest("details:not([open])") ?? null) {
+    if (!details.querySelector(":scope > summary")?.contains(element)) return false;
+  }
   return !element.closest("[hidden], [inert], [aria-hidden=true]") &&
     element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
 }
@@ -38,10 +44,11 @@ function nextControl(scope: HTMLElement, from: HTMLElement, [horizontal, sign]: 
   return best;
 }
 
-export function useTvNavigation(root: RefObject<HTMLDivElement | null>) {
+export function useTvNavigation(root: RefObject<HTMLDivElement | null>, enabled: boolean, keyboardNavigation: boolean) {
+  const remote = useRef<(direction: TvDirection | "confirm") => string>(() => "电视焦点不可用。");
   useEffect(() => {
     const app = root.current;
-    if (!isTv || !app) return;
+    if (!enabled || !app) return;
     let scope: HTMLElement = app;
     const focusHistory = new WeakMap<HTMLElement, HTMLElement>();
     let adjusting: HTMLInputElement | undefined;
@@ -56,11 +63,17 @@ export function useTvNavigation(root: RefObject<HTMLDivElement | null>) {
     };
     const focusControl = (target: HTMLElement) => {
       restoreInputMode();
-      if (target.matches(textInputs)) {
+      if (keyboardNavigation && target.matches(tvTextInputs)) {
         pendingText = { target, inputMode: target.getAttribute("inputmode") };
         target.setAttribute("inputmode", "none");
       }
       target.focus({ preventScroll: true });
+      if (document.activeElement !== target) {
+        restoreInputMode();
+        return false;
+      }
+      target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return true;
     };
     const endAdjustment = () => {
       adjusting?.removeAttribute("data-tv-adjusting");
@@ -72,13 +85,13 @@ export function useTvNavigation(root: RefObject<HTMLDivElement | null>) {
     const syncFocus = () => {
       scope = modal() ?? app.querySelector<HTMLElement>("[data-tv-scope]") ?? app;
       const current = document.activeElement;
+      if (isSelectPickerOpen(current)) return;
       if (scope.contains(current) && focusable(current)) return current;
       const previous = focusHistory.get(scope);
       const preferred = [...scope.querySelectorAll("[data-tv-initial], [aria-current=page]")].find(focusable);
       const target = focusable(previous ?? null) ? previous : preferred ??
         [...scope.querySelectorAll(controls)].find(focusable);
-      if (target) focusControl(target);
-      return target;
+      return target && focusControl(target) ? target : undefined;
     };
     const remember = (event: FocusEvent) => {
       if (event.target !== adjusting) endAdjustment();
@@ -134,20 +147,39 @@ export function useTvNavigation(root: RefObject<HTMLDivElement | null>) {
       const next = nextControl(scope, target, direction);
       if (!next) return;
       focusControl(next);
-      next.scrollIntoView({ block: "nearest", inline: "nearest" });
     };
-    const observer = new MutationObserver(syncFocus);
-    observer.observe(app, { subtree: true, childList: true, attributes: true,
-      attributeFilter: ["hidden", "inert", "open", "disabled", "aria-hidden", "data-tv-scope"] });
+    remote.current = (direction) => {
+      const target = syncFocus();
+      if (!target) return "电视焦点不可用。";
+      if (target.closest("[data-tv-local][data-tv-modal]")) return "请在电视上完成当前操作。";
+      if (direction === "confirm" && target.closest("[data-tv-local], [data-tv-remote-confirm]")?.hasAttribute("data-tv-local")) return "请在电视上确认。";
+      const key = direction === "confirm" ? "Enter" : "Arrow" + direction[0].toUpperCase() + direction.slice(1);
+      const event = new KeyboardEvent("keydown", { key, cancelable: true });
+      onKey(event);
+      if (direction === "confirm" && !event.defaultPrevented) {
+        if (!target.matches("button,a[href],summary")) return "请在电视上确认。";
+        target.click();
+      }
+      return direction === "confirm" ? "已确认电视焦点。" : "已移动电视焦点。";
+    };
     app.addEventListener("focusin", remember);
-    window.addEventListener("keydown", onKey);
-    syncFocus();
+    const observer = new MutationObserver(() => {
+      if (keyboardNavigation || app.dataset.input === "keyboard") syncFocus();
+    });
+    observer.observe(app, { subtree: true, childList: true, attributes: true,
+      attributeFilter: ["hidden", "inert", "open", "disabled", "aria-hidden", "aria-disabled", "aria-modal", "data-tv-scope", "data-tv-modal", "data-input"] });
+    if (keyboardNavigation) {
+      window.addEventListener("keydown", onKey);
+      syncFocus();
+    }
     return () => {
       observer.disconnect();
       app.removeEventListener("focusin", remember);
       window.removeEventListener("keydown", onKey);
       endAdjustment();
       restoreInputMode();
+      remote.current = () => "电视焦点不可用。";
     };
-  }, [root]);
+  }, [root, enabled, keyboardNavigation]);
+  return remote;
 }

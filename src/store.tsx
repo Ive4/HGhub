@@ -1,11 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { platform } from "./environment";
+import { isAndroidTv, isMobile, platform } from "./environment";
 import { isMotionLevel, type MotionLevel } from "./motion";
 import type { SourceStart } from "./plugins/sourceMatching";
 export type Tab = "home" | "category" | "search" | "profile";
 export type Theme = "dark" | "light";
-export type PageInput = { kind: "plugins"; focusId?: string } | { kind: "settings" } | { kind: "media"; pluginId: string; mediaId: string; start?: SourceStart } | { kind: "section"; pluginId: string; sectionId: string; title?: string } | { kind: "live"; pluginId: string } | { kind: "articles"; pluginId: string } | { kind: "article"; pluginId: string; articleId: string } | { kind: "feed"; pluginId: string } | { kind: "recommendations"; pluginId: string };
+export type PageInput = { kind: "plugins"; focusId?: string } | { kind: "settings" } | { kind: "cacheSettings" } | { kind: "remoteSmart" } | { kind: "remoteSearch"; query: string } | { kind: "media"; pluginId: string; mediaId: string; start?: SourceStart } | { kind: "section"; pluginId: string; sectionId: string; title?: string } | { kind: "live"; pluginId: string } | { kind: "articles"; pluginId: string } | { kind: "article"; pluginId: string; articleId: string } | { kind: "feed"; pluginId: string } | { kind: "recommendations"; pluginId: string };
 export type Page = PageInput & { key: string };
 function read<T>(key: string, fallback: T): T { try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch { return fallback; } }
 function useApplication() {
@@ -16,6 +16,8 @@ function useApplication() {
   });
   const [startPage, setStartPage] = useState<Tab>(() => { const value = read<string>("hpp.startPage", "home"); return ["home", "search", "category", "profile"].includes(value) ? value as Tab : "home"; });
   const [cardColumns, setCardColumns] = useState<number>(() => { const value = read<number>("hpp.cardColumns", 0); return [4, 5, 6, 7, 8].includes(value) ? value : 0; });
+  const [desktopTvMode, setDesktopTvMode] = useState(() => !isMobile && read<boolean>("hpp.desktopTvMode", false) === true);
+  const isTv = isAndroidTv;
   const [tab, setTabRaw] = useState<Tab>(startPage), [stack, setStack] = useState<Page[]>([]);
   const [muteOnStartup, setMuteOnStartup] = useState(() => read<boolean>("hpp.startMuted", false) === true);
   const [volume, setVolume] = useState(() => { const v = read("hpp.volume", 0.7); return typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.7; });
@@ -31,13 +33,17 @@ function useApplication() {
     try { localStorage.setItem("hpp.theme", JSON.stringify(theme)); localStorage.setItem("hpp.startMuted", JSON.stringify(muteOnStartup)); localStorage.setItem("hpp.volume", JSON.stringify(volume)); } catch { setError("无法保存应用偏好"); }
   }, [theme, muteOnStartup, volume]);
   useEffect(() => {
+    if (platform === "harmony") void invoke("set_system_bars", { light: theme === "light" });
+  }, [theme]);
+  useEffect(() => {
     try {
       localStorage.setItem("hpp.startPage", JSON.stringify(startPage));
       localStorage.setItem("hpp.cardColumns", JSON.stringify(cardColumns));
       localStorage.setItem("hpp.motionLevel", JSON.stringify(motionLevel));
+      if (!isMobile) localStorage.setItem("hpp.desktopTvMode", JSON.stringify(desktopTvMode));
     }
     catch { setError("无法保存应用偏好"); }
-  }, [startPage, cardColumns, motionLevel]);
+  }, [startPage, cardColumns, motionLevel, desktopTvMode]);
   useEffect(() => {
     void invoke<{ strict_security: boolean; remember_window: boolean }>("app_boot").then(v => {
       setStrict(v.strict_security);
@@ -60,7 +66,7 @@ function useApplication() {
   const push = useCallback((p: PageInput) => setStack(old => [...old, { ...p, key: crypto.randomUUID() }]), []);
   const replace = useCallback((p: PageInput) => setStack(old => [...old.slice(0, -1), { ...p, key: crypto.randomUUID() }]), []);
   const pop = useCallback(() => setStack(old => old.slice(0, -1)), []);
-  return { watching, setWatching, platform, theme, setTheme, motionLevel, setMotionLevel, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, openSettings, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, rememberWindow, setRememberWindow, windowPreferencePending, error };
+  return { watching, setWatching, platform, isTv, desktopTvMode, setDesktopTvMode, theme, setTheme, motionLevel, setMotionLevel, startPage, setStartPage, cardColumns, setCardColumns, tab, setTab, openSettings, stack, push, replace, pop, muteOnStartup, setMuteOnStartup, volume, setVolume, muted, setMuted, theater, setTheater, fs, setFs, clean, setClean, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, rememberWindow, setRememberWindow, windowPreferencePending, error };
 }
 const Context = createContext<ReturnType<typeof useApplication>>(null!);
 export const useStore = () => useContext(Context);

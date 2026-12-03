@@ -1,4 +1,4 @@
-package com.hghub.player
+package com.freelove.player
 
 import android.content.Context
 import android.view.ViewGroup

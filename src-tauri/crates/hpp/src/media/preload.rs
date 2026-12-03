@@ -4,7 +4,7 @@ use axum::body::{to_bytes, Bytes};
 use std::time::Instant;
 
 const BUDGET: usize = 16 * 1024 * 1024;
-const PREFIX: usize = 2 * 1024 * 1024;
+pub(super) const PREFIX: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 struct Entry {
@@ -31,7 +31,7 @@ impl Cache {
     }
 }
 
-fn content_range(value: &str) -> Option<(u64, u64, u64)> {
+pub(super) fn content_range(value: &str) -> Option<(u64, u64, u64)> {
     let (range, total) = value.strip_prefix("bytes ")?.split_once('/')?;
     let (start, end) = range.split_once('-')?;
     let (start, end, total) = (start.parse().ok()?, end.parse().ok()?, total.parse().ok()?);
@@ -92,84 +92,109 @@ pub(super) async fn cached(
         entries.clone()
     };
     drop(_pending);
-    for entry in entries.iter().filter(|e| e.resource == index) {
-        let Some((start, end)) = requested(incoming, entry.total) else {
-            continue;
-        };
-        if incoming
-            .get("if-range")
-            .is_some_and(|v| validator(&entry.headers) != Some(v))
+    for entry in entries.iter().filter(|entry| entry.resource == index) {
+        if let Some(response) = serve_cached_range(
+            manager,
+            session,
+            id,
+            resource,
+            method,
+            incoming,
+            &entry.headers,
+            entry.data.clone(),
+            entry.start,
+            entry.total,
+        )
+        .await?
         {
-            continue;
+            return Ok(Some(response));
         }
-        let cached_end = entry.start + entry.data.len() as u64;
-        if start < entry.start || start >= cached_end {
-            continue;
-        }
-        let prefix_end = (end + 1).min(cached_end);
-        let prefix = entry
-            .data
-            .slice((start - entry.start) as usize..(prefix_end - entry.start) as usize);
-        let body = if *method == Method::HEAD {
-            Body::empty()
-        } else if prefix_end > end {
-            Body::from(prefix)
-        } else {
-            // Splice only a version-checked continuation, never join changed files.
-            let Some(version) = validator(&entry.headers) else {
-                continue;
-            };
-            let mut headers = incoming.clone();
-            headers.insert(
-                "range",
-                format!("bytes={prefix_end}-{end}").parse().unwrap(),
-            );
-            headers.insert("if-range", version.clone());
-            let tail = proxy_upstream(
-                manager,
-                session,
-                id,
-                resource.clone(),
-                Method::GET,
-                headers,
-                MAX_RESOURCE,
-            )
-            .await?;
-            if tail.status() != StatusCode::PARTIAL_CONTENT
-                || tail
-                    .headers()
-                    .get("content-range")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(content_range)
-                    != Some((prefix_end, end, entry.total))
-                || validator(tail.headers()) != Some(version)
-            {
-                continue;
-            }
-            Body::from_stream(
-                futures_util::stream::once(async move { Ok::<_, axum::Error>(prefix) })
-                    .chain(tail.into_body().into_data_stream()),
-            )
-        };
-        let partial = incoming.contains_key("range");
-        let mut out = Response::builder().status(if partial { 206 } else { 200 });
-        for name in ["content-type", "etag", "last-modified"] {
-            if let Some(value) = entry.headers.get(name) {
-                out = out.header(name, value);
-            }
-        }
-        out = out
-            .header("content-length", end - start + 1)
-            .header("accept-ranges", "bytes");
-        if partial {
-            out = out.header(
-                "content-range",
-                format!("bytes {start}-{end}/{}", entry.total),
-            );
-        }
-        return Ok(Some(out.body(body).unwrap()));
     }
     Ok(None)
+}
+
+pub(super) async fn serve_cached_range(
+    manager: &Arc<PluginManager>,
+    session: &Arc<Session>,
+    id: &str,
+    resource: &Resource,
+    method: &Method,
+    incoming: &HeaderMap,
+    saved_headers: &HeaderMap,
+    data: Bytes,
+    first_byte: u64,
+    total: u64,
+) -> Result<Option<Response<Body>>> {
+    let Some((start, end)) = requested(incoming, total) else {
+        return Ok(None);
+    };
+    if incoming
+        .get("if-range")
+        .is_some_and(|v| validator(saved_headers) != Some(v))
+    {
+        return Ok(None);
+    }
+    let cached_end = first_byte + data.len() as u64;
+    if start < first_byte || start >= cached_end {
+        return Ok(None);
+    }
+    let prefix_end = (end + 1).min(cached_end);
+    let prefix = data.slice((start - first_byte) as usize..(prefix_end - first_byte) as usize);
+    let body = if *method == Method::HEAD {
+        Body::empty()
+    } else if prefix_end > end {
+        Body::from(prefix)
+    } else {
+        // Splice only a version-checked continuation, never join changed files.
+        let Some(version) = validator(saved_headers) else {
+            return Ok(None);
+        };
+        let mut headers = incoming.clone();
+        headers.insert(
+            "range",
+            format!("bytes={prefix_end}-{end}").parse().unwrap(),
+        );
+        headers.insert("if-range", version.clone());
+        let tail = proxy_upstream(
+            manager,
+            session,
+            id,
+            resource.clone(),
+            Method::GET,
+            headers,
+            MAX_RESOURCE,
+        )
+        .await?;
+        if tail.status() != StatusCode::PARTIAL_CONTENT
+            || tail
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(content_range)
+                != Some((prefix_end, end, total))
+            || validator(tail.headers()) != Some(version)
+        {
+            return Ok(None);
+        }
+        Body::from_stream(
+            futures_util::stream::once(async move { Ok::<_, axum::Error>(prefix) })
+                .chain(tail.into_body().into_data_stream()),
+        )
+    };
+    let partial = incoming.contains_key("range");
+    let mut out = Response::builder().status(if partial { 206 } else { 200 });
+    for name in ["content-type", "etag", "last-modified"] {
+        if let Some(value) = saved_headers.get(name) {
+            out = out.header(name, value);
+        }
+    }
+    out = out
+        .header("content-length", end - start + 1)
+        .header("accept-ranges", "bytes");
+    if partial {
+        out = out.header("content-range", format!("bytes {start}-{end}/{}", total));
+    }
+    Ok(Some(out.body(body).unwrap()))
 }
 
 impl PluginManager {
@@ -416,8 +441,20 @@ impl PluginManager {
 
 // Parse only rewritten local references; no upstream URL or credential crosses IPC.
 // Unsupported byte-range playlists are left to normal playback rather than warmed incorrectly.
-pub(super) fn plan(text: &str, position: f64, source_check: bool) -> (Vec<usize>, Vec<(usize, Option<String>)>) {
-    let id = |raw: &str| raw.trim().split('?').next()?.rsplit('/').next()?.parse::<usize>().ok();
+pub(super) fn plan(
+    text: &str,
+    position: f64,
+    source_check: bool,
+) -> (Vec<usize>, Vec<(usize, Option<String>)>) {
+    let id = |raw: &str| {
+        raw.trim()
+            .split('?')
+            .next()?
+            .rsplit('/')
+            .next()?
+            .parse::<usize>()
+            .ok()
+    };
     let uri = regex::Regex::new(r#"URI="([^"]*)""#).unwrap();
     let attr = |line: &str| uri.captures(line).and_then(|c| id(&c[1]));
     let mut playlists = vec![];

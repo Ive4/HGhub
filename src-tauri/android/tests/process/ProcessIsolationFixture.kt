@@ -1,4 +1,4 @@
-package com.hghub.player
+package com.freelove.player
 
 import android.app.Application
 import android.app.Service

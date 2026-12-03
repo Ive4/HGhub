@@ -7,6 +7,7 @@ LOG="$ROOT/ios-build-session.log"
 ADDR_FILE="$(node -p "require('os').tmpdir() + '/' + require('./src-tauri/tauri.conf.json').identifier + '-server-addr'")"
 mkdir -p artifacts
 rm -f "$ADDR_FILE"
+node scripts/prepare-remote-speech.mjs ios
 
 # Tauri 2.10.1 has no ios --no-sign flag. Keep its release options server
 # alive for the generated Xcode 'Build Rust Code' phase instead.
@@ -47,9 +48,10 @@ xcodebuild build \
   TOOLCHAIN_DIR="$XCODE_TOOLCHAIN" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 
-APP="$ROOT/build_output/Build/Products/release-iphoneos/HGhub.app"
+APP="$ROOT/build_output/Build/Products/release-iphoneos/自由爱TV.app"
 EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
 test -s "$APP/$EXECUTABLE"
+test -s "$APP/assets/remote-speech/NOTICE.txt"
 file "$APP/$EXECUTABLE" | grep 'Mach-O.*arm64'
 # Avoid grep -q with pipefail: early pipe closure can hide a match.
 strings "$APP/$EXECUTABLE" > "$ROOT/ios-binary-strings.txt"
@@ -61,7 +63,7 @@ fi
 PACKAGE_DIR=$(mktemp -d)
 mkdir -p "$PACKAGE_DIR/Payload"
 cp -R "$APP" "$PACKAGE_DIR/Payload/"
-IPA="$ROOT/artifacts/HGhub_${VERSION}_ios.ipa"
+IPA="$ROOT/artifacts/FreeLoveTV_${VERSION}_ios.ipa"
 (cd "$PACKAGE_DIR" && ditto -c -k --sequesterRsrc --keepParent Payload "$IPA")
 unzip -tq "$IPA"
-unzip -Z1 "$IPA" | grep -Fx 'Payload/HGhub.app/Info.plist' >/dev/null
+unzip -Z1 "$IPA" | grep -Fx 'Payload/自由爱TV.app/Info.plist' >/dev/null

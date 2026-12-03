@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore, type Tab } from "./store";
-import { isMobile, isTv } from "./environment";
-import { useTvNavigation } from "./tvNavigation";
+import { isMobile } from "./environment";
+import { isSelectPickerOpen, useTvNavigation } from "./tvNavigation";
 import { MainNavigation, DesktopTitleBar } from "./components/DesktopChrome";
 import ResizeHandles from "./components/ResizeHandles";
 import Plugins from "./pages/Plugins";
@@ -10,6 +10,7 @@ import { BrowseFrame, PluginRecommendations, PluginCategory, PluginSearch } from
 import PluginMediaDetail from "./plugins/PluginMediaDetail";
 import LibraryPage from "./plugins/LibraryPage";
 import ApplicationSettings from "./plugins/ApplicationSettings";
+import CacheSettings from "./plugins/CacheSettings";
 import SectionPage from "./plugins/SectionPage";
 import LivePage from "./plugins/LivePage";
 import ArticlePage, { ArticleList } from "./plugins/ArticlePage";
@@ -28,16 +29,59 @@ import ImmersiveHome from "./plugins/ImmersiveHome";
 import { runBack } from "./back";
 import { animateEntrance, dialogTransform, MOTION_PRESETS, pointerMotion } from "./motion";
 import { addPluginListener, invoke } from "@tauri-apps/api/core";
+import { TvPairingPrompt, TvRemotePanel, useTvRemote } from "./remote/TvRemote";
+import { SmartRemoteSettings } from "./remote/PhoneRemote";
+import { blurRemoteField, focusRemoteField, remoteFill, remotePlayback } from "./remote/tvActions";
 const tabOrder: readonly Tab[] = ["home", "search", "category", "profile"];
 export default function App() { return <HostProvider><Application/></HostProvider>; }
 function Application() {
   const app=useStore(),host=useHost(),top=app.stack[app.stack.length-1];
+  const { isTv } = app;
+  const remoteAvailable = isTv || app.desktopTvMode;
+  const nativeDock = app.platform === "harmony" || app.platform === "android" && !isTv;
   const canvasPage = top?.kind === "media" ? app.stack[app.stack.length - 2] : top;
   const sharedCanvas = !!canvasPage || app.tab !== "home";
+  const smartSettingsOpen = top?.kind === "remoteSmart";
   const showMobileNav = isMobile && !isTv && (!top || top.kind === "settings") && !app.fs && !app.clean && !app.watching;
   const motion = MOTION_PRESETS[app.motionLevel];
   const root = useRef<HTMLDivElement>(null);
-  useTvNavigation(root);
+  const remoteFocus = useTvNavigation(root, remoteAvailable, isTv);
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const remote = useTvRemote(remoteAvailable, async action => {
+    if (remoteOpen) return "请先在电视上关闭手机遥控面板。";
+    if (root.current!.dataset.input !== "keyboard") root.current!.dataset.input = "keyboard";
+    switch (action.kind) {
+      case "move": return remoteFocus.current(action.direction);
+      case "confirm": return remoteFocus.current("confirm");
+      case "back":
+        backRef.current(false);
+        return "已向电视发送返回。";
+      case "fill": return remoteFill(action.field, action.value);
+      case "search": {
+        const sources = host.discoverySources.filter(source => source.methods.includes("search.search"));
+        if (!sources.some(source => host.prefs.searchMode === "all" || host.prefs.searchIds.includes(source.meta.id))) {
+          return "当前没有已启用的搜索片源。";
+        }
+        if (app.watching) await remotePlayback({ kind: "pause" });
+        const page = { kind: "remoteSearch", query: action.query } as const;
+        if (top?.kind === "remoteSearch") app.replace(page);
+        else app.push(page);
+        return "电视已接受搜索。";
+      }
+      default: return remotePlayback(action);
+    }
+  });
+  const [changingTvMode, setChangingTvMode] = useState(false);
+  async function setDesktopTvMode(on: boolean) {
+    setChangingTvMode(true);
+    try {
+      if (!on) {
+        await remote.stopService();
+        setRemoteOpen(false);
+      }
+      app.setDesktopTvMode(on);
+    } finally { setChangingTvMode(false); }
+  }
   const trigger = useRef<HTMLButtonElement | null>(null);
   const mediaOpener = useRef<HTMLButtonElement | null>(null);
   const previousRoute = useRef({ tab: app.tab, top, depth: app.stack.length });
@@ -65,24 +109,48 @@ function Application() {
     const animation = animateEntrance(surface, { preset, effect: "page", direction });
     return () => animation.cancel();
   }, [app.motionLevel, app.tab, app.stack, top]);
-  const backRef=useRef(()=>{});
-  backRef.current=()=>{if(runBack(10))return;if(app.fs){app.setFs(false);return;}if(document.fullscreenElement){void document.exitFullscreen();return;}if(runBack())return;if(app.stack.length)app.pop();else if(app.tab!=="home")app.setTab("home");else void invoke("plugin:app|exit",{code:0}).catch(()=>{});};
-  useEffect(()=>{if(app.platform!=="android")return;let disposed=false;let listener:{unregister:()=>Promise<void>}|undefined;void addPluginListener("app","back-button",()=>backRef.current()).then(l=>{if(disposed)void l.unregister();else listener=l;}).catch(()=>{});return()=>{disposed=true;void listener?.unregister();};},[app.platform]);
+  const backRef=useRef((_allowExit = true)=>{});
+  backRef.current=(allowExit = true)=>{if(runBack(10))return;if(app.fs){app.setFs(false);return;}if(document.fullscreenElement){void document.exitFullscreen();return;}if(runBack())return;if(app.stack.length)app.pop();else if(app.tab!=="home")app.setTab("home");else if(allowExit)void invoke("plugin:app|exit",{code:0}).catch(()=>{});};
+  useEffect(()=>{if(app.platform!=="android" && app.platform!=="harmony")return;let disposed=false;let listener:{unregister:()=>Promise<void>}|undefined;void addPluginListener("app","back-button",()=>backRef.current()).then(l=>{if(disposed)void l.unregister();else listener=l;}).catch(()=>{});return()=>{disposed=true;void listener?.unregister();};},[app.platform]);
+  useEffect(() => {
+    if (app.platform !== "android" || isTv) return;
+    let generation = 0;
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      const requested = ++generation;
+      void invoke<{ bottom: number | null }>("android_dock_inset").then(({ bottom }) => {
+        if (requested === generation && bottom !== null) document.documentElement.style.setProperty("--mobile-dock-inset", `${bottom}px`);
+      }).catch(() => {});
+    };
+    refresh();
+    window.addEventListener("resize", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      generation++;
+      window.removeEventListener("resize", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [app.platform, isTv]);
   const manage=(focusId?:string)=>{host.clearAuth();app.push({kind:"plugins",focusId});};
   const open=(pluginId:string,mediaId:string)=>app.push({kind:"media",pluginId,mediaId});
   useEffect(()=>{const fn=(e:KeyboardEvent)=>{
     root.current!.dataset.input = "keyboard";
-    if(isTv && e.key==="Escape" && !e.defaultPrevented){e.preventDefault();backRef.current();return;}
+    if(isSelectPickerOpen(e.target))return;
+    if(isTv && e.key==="Escape" && !e.defaultPrevented){e.preventDefault();backRef.current(isMobile);return;}
     const target=e.target as HTMLElement;
     if(e.defaultPrevented||document.querySelector("dialog[open]")||target.closest("input,textarea,select,[contenteditable=true],[role=dialog]"))return;
     if(e.key==="Escape"){if(runBack(10)){e.preventDefault();return;}if(app.fs){e.preventDefault();app.setFs(false);return;}if(document.fullscreenElement){e.preventDefault();void document.exitFullscreen();return;}if(runBack()){e.preventDefault();return;}app.pop();}
     else if(e.key==="/"){e.preventDefault();app.setTab("search");}
     else if(!e.repeat&&e.key==="5")app.openSettings();
     else if(!e.repeat&&["1","2","3","4"].includes(e.key))app.setTab(tabOrder[Number(e.key)-1]);
-  };window.addEventListener("keydown",fn);return()=>window.removeEventListener("keydown",fn);},[app.pop,app.setTab,app.openSettings,app.fs]);
-  return <div ref={root} className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${app.platform}`} data-shared-canvas={sharedCanvas || undefined} data-card-columns={app.cardColumns || undefined}
+  };window.addEventListener("keydown",fn);return()=>window.removeEventListener("keydown",fn);},[app.pop,app.setTab,app.openSettings,app.fs,isTv]);
+  return <div ref={root} className={`absolute inset-0 flex flex-col bg-canvas win-root plat-${app.platform === "harmony" ? "android" : app.platform}`} data-shared-canvas={sharedCanvas || undefined} data-card-columns={app.cardColumns || undefined}
     data-tv={isTv || undefined}
+    data-desktop-tv={app.desktopTvMode || undefined}
+    data-mobile-dock={showMobileNav || undefined}
     data-motion-level={app.motionLevel}
+    onFocusCapture={remoteAvailable ? event => focusRemoteField(event.target) : undefined}
+    onBlurCapture={remoteAvailable ? event => blurRemoteField(event.target) : undefined}
     onClickCapture={event => {
       event.currentTarget.dataset.input = event.detail > 0 ? "pointer" : "keyboard";
       trigger.current = event.target instanceof Element ? event.target.closest("button") : null;
@@ -94,23 +162,35 @@ function Application() {
       "--hg-dialog-exit": `${motion.dialogExit}ms`,
       "--hg-dialog-opacity": motion.opacity,
       "--hg-dialog-transform": dialogTransform(motion),
-      ...(isMobile?{"--sat":"max(env(safe-area-inset-top), 12px)","--sab":"max(env(safe-area-inset-bottom), 16px)"}:{}),
+      ...(isMobile?{"--sat":"max(env(safe-area-inset-top), 12px)","--sab":nativeDock
+        ? "var(--mobile-dock-inset, max(env(safe-area-inset-bottom), 8px))" : "max(env(safe-area-inset-bottom), 16px)"}:{}),
       ...(app.cardColumns?{"--hg-card-cols":app.cardColumns}:{}),
     } as React.CSSProperties}>
     {!isMobile&&!app.watching&&<DesktopTitleBar/>}
-    {isTv&&<header className="hg-tv-header" hidden={!!top || app.watching}><span className="hg-tv-brand"><img src="/logo.svg" alt=""/>HGhub</span><MainNavigation tv onManage={()=>manage()}/></header>}
-    <div className="relative flex-1 min-h-0 flex"><main className={`relative flex-1 min-w-0 overflow-hidden win-main ${app.watching?"is-watching-main":app.theater?"is-theater-main":""}`}>
-      <div className="absolute inset-0" data-route-surface={app.tab==="home"&&!top||undefined} inert={app.tab!=="home"||!!top} hidden={app.tab!=="home"||!!top} style={{bottom:isMobile&&!isTv&&!top&&!app.fs&&!app.clean&&!app.watching?"var(--hg-mobile-dock-space)":0}}>
+    {isTv&&<header className="hg-tv-header" hidden={!!top || app.watching}><span className="hg-tv-brand"><img src="/logo.svg" alt=""/>自由爱TV</span><MainNavigation tv onManage={()=>manage()}/></header>}
+    <div className="relative flex-1 min-h-0 flex hg-app-body"><main className={`relative flex-1 min-w-0 overflow-hidden win-main ${app.watching?"is-watching-main":app.theater?"is-theater-main":""}`}>
+      <div className="absolute inset-0" data-route-surface={app.tab==="home"&&!top||undefined} inert={app.tab!=="home"||!!top} hidden={app.tab!=="home"||!!top}>
         <ImmersiveHome active={app.tab==="home"&&!top} open={open} manage={manage} settings={app.openSettings}/>
       </div>
-      <div className="absolute inset-0" data-route-surface={app.tab!=="home"&&!top||undefined} inert={!!top} hidden={app.tab==="home"} style={{bottom:isMobile&&!isTv&&!top?"var(--hg-mobile-dock-space)":0}}>{app.tab!=="home"&&(!top||top.kind==="media")&&(app.tab==="category"?<PluginCategory open={open} manage={manage} openContent={(kind,pluginId)=>app.push({kind,pluginId})}/>:app.tab==="search"?<PluginSearch open={open} manage={manage}/>:<LibraryPage open={open} manage={manage}/>)}</div>
-      {app.stack.map((page,i)=><div key={page.key} data-route-surface={page===top||undefined} data-tv-scope={isTv&&page===top||undefined} inert={isTv&&page!==top} style={{bottom:showMobileNav && page.kind==="settings" ? "var(--hg-mobile-dock-space)" : undefined}} className={`absolute inset-0 ${page.kind==="media"?"":"bg-bg"} ${i===app.stack.length-1?"z-30":i===app.stack.length-2&&top?.kind==="media"&&!app.watching?"pointer-events-none":"invisible pointer-events-none"}`}>
-        {page.kind==="plugins"?<Plugins onBack={app.pop} focusId={page.focusId}/>:page.kind==="settings"?<ApplicationSettings onBack={app.pop} managePlugins={()=>manage()}/>:page.kind==="section"?<SectionRoute {...page} open={open} onBack={app.pop}/>:page.kind==="media"?<MediaPage pluginId={page.pluginId} mediaId={page.mediaId} start={page.start} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>:<ContentRoute page={page} active={i===app.stack.length-1}/>}
+      <div className="absolute inset-0" data-route-surface={app.tab!=="home"&&!top||undefined} inert={!!top} hidden={app.tab==="home"||smartSettingsOpen}>{app.tab!=="home"&&(!top||top.kind==="media"||smartSettingsOpen)&&(app.tab==="category"?<PluginCategory open={open} manage={manage} openContent={(kind,pluginId)=>app.push({kind,pluginId})}/>:app.tab==="search"?<PluginSearch open={open} manage={manage}/>:<LibraryPage open={open} active={!top}
+        tvRemoteEnabled={remote.enabled} openTvRemote={()=>setRemoteOpen(true)}/>)}</div>
+      {app.stack.map((page,i)=><div key={page.key} data-route-surface={page===top||undefined} data-tv-scope={isTv&&page===top||undefined} data-tv-local={remoteAvailable&&(page.kind==="settings"||page.kind==="plugins")||undefined} inert={remoteAvailable&&page!==top} className={`absolute inset-0 ${page.kind==="media"?"":"bg-bg"} ${i===app.stack.length-1?"z-30":i===app.stack.length-2&&top?.kind==="media"&&!app.watching?"pointer-events-none":"invisible pointer-events-none"}`}>
+        {page.kind==="plugins" ? <Plugins onBack={app.pop} focusId={page.focusId}/>
+          : page.kind==="settings" ? <ApplicationSettings onBack={app.pop} managePlugins={()=>manage()}
+            setDesktopTvMode={setDesktopTvMode} changingTvMode={changingTvMode}/>
+          : page.kind==="cacheSettings" ? <CacheSettings onBack={app.pop}/>
+          : page.kind==="remoteSmart" ? <SmartRemoteSettings onBack={app.pop}/>
+          : page.kind==="remoteSearch" ? <PluginSearch open={open} manage={manage} initialQuery={page.query}/>
+          : page.kind==="section" ? <SectionRoute {...page} open={open} onBack={app.pop}/>
+          : page.kind==="media" ? <MediaPage pluginId={page.pluginId} mediaId={page.mediaId} start={page.start} onBack={app.pop} manage={manage} active={i===app.stack.length-1} onSwitch={(pluginId,mediaId,start)=>app.replace({kind:"media",pluginId,mediaId,start})}/>
+          : <ContentRoute page={page} active={i===app.stack.length-1}/>}
       </div>)}
       {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><button onClick={()=>manage(host.authPrompt?.id)}>前往插件登录</button><button onClick={host.clearAuth}>关闭</button></div>}
       {pendingUpdates(host.updates).length>0&&!top&&<div className="hpp-global-updates" role="status"><span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall?"，将在播放结束后安装":""}</span><button onClick={()=>manage()}>查看插件更新</button></div>}
     </main></div>
     {showMobileNav&&<MainNavigation mobile/>}
+    {remoteOpen&&!remote.approval&&<TvRemotePanel remote={remote} onClose={()=>setRemoteOpen(false)}/>}
+    {remote.approval&&<TvPairingPrompt key={remote.approval.id} approval={remote.approval} onRequestEnd={()=>setRemoteOpen(false)}/>}
     {app.platform==="windows"&&<ResizeHandles/>}
   </div>;
 }

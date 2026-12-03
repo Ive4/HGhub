@@ -20,7 +20,8 @@ async fn cache_retry_stale_and_cookie_opt_out() {
             "/:key",
             get(
                 |State(counts): State<Arc<Mutex<HashMap<String, usize>>>>,
-                 Path(key): Path<String>| async move {
+                 Path(key): Path<String>,
+                 headers: axum::http::HeaderMap| async move {
                     let mut counts = counts.lock().unwrap();
                     let count = counts.entry(key.clone()).or_default();
                     *count += 1;
@@ -29,7 +30,19 @@ async fn cache_retry_stale_and_cookie_opt_out() {
                     } else {
                         StatusCode::OK
                     };
-                    (status, Json(json!({"count":count})))
+                    use axum::response::IntoResponse;
+                    if key == "validator" {
+                        let meta = [("etag", "\"fixture\""), ("cache-control", "no-cache")];
+                        if headers
+                            .get("if-none-match")
+                            .is_some_and(|value| value == "\"fixture\"")
+                        {
+                            return (StatusCode::NOT_MODIFIED, meta).into_response();
+                        }
+                        return (StatusCode::OK, meta, Json(json!({"count":count})))
+                            .into_response();
+                    }
+                    (status, Json(json!({"count":count}))).into_response()
                 },
             ),
         )
@@ -40,13 +53,16 @@ async fn cache_retry_stale_and_cookie_opt_out() {
         axum::serve(listener, router).await.unwrap();
     });
     let dir = tempfile::tempdir().unwrap();
-    let m = PluginManager::with_mode(dir.path().into(), Some(false)).unwrap();
+    let m = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
     let code = format!(
         r#"
       export const meta={{id:"fixture.cache",name:"缓存测试",version:"1.0.0",protocol:1,allowInsecureHttp:true}};
       export default hg=>({{
         media:{{getDetail(){{return {{id:"one",title:"one",playlists:[{{id:"main",episodes:[]}}]}};}},resolvePlayback(){{return {{streams:[{{url:"https://fixture.invalid/a.mp4",format:"progressive"}}]}};}}}},
-        search:{{async search({{query}}){{const r=await hg.http.fetch({{url:"{base}/"+query,responseType:"json",credentials:query==="cookie"?"include":"omit",cache:{{ttlSec:query==="stale"?0.01:60,staleIfErrorSec:60}},retry:query==="flaky"?1:0}});return {{items:[{{id:"one",title:r.fromCache+":"+r.data.count}}]}};}}}}
+        search:{{async search({{query}}){{const options={{url:"{base}/"+query,responseType:"json"}};
+          if(query==="cookie") await hg.cookies.set({{url:"{base}/cookie",cookie:{{name:"session",value:"private",path:"/cookie"}}}});
+          else if(query!=="default"&&query!=="validator") Object.assign(options,{{credentials:"omit",cache:{{ttlSec:query==="stale"?0.01:60,staleIfErrorSec:60}},retry:query==="flaky"?1:0}});
+          const r=await hg.http.fetch(options);return {{items:[{{id:"one",title:r.fromCache+":"+r.data.count}}]}};}}}}
       }});
     "#
     );
@@ -73,6 +89,15 @@ async fn cache_retry_stale_and_cookie_opt_out() {
     assert_eq!(call(&m, "stale").await, "false:1");
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(call(&m, "stale").await, "true:1");
+    assert_eq!(call(&m, "default").await, "false:1");
+    assert_eq!(call(&m, "default").await, "true:1");
+    assert_eq!(call(&m, "validator").await, "false:1");
+    assert_eq!(call(&m, "validator").await, "true:1");
     assert_eq!(counts.lock().unwrap()["cache"], 1);
+    let state = hghub_hpp::ipc::dispatch(&m, "cache.clear".into(), json!({"kind":"http"}))
+        .await
+        .unwrap();
+    assert_eq!(state["http"]["usedBytes"], 0);
+    assert_eq!(call(&m, "default").await, "false:2");
     server.abort();
 }

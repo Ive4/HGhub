@@ -52,6 +52,33 @@ async fn check(manager: &Arc<PluginManager>, id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn source_detection_timeout_is_configurable_and_requests_review() {
+    let (origin, server) = serve(Router::new().route("/clip.mp4", get(mp4_prefix))).await;
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(directory.path().into(), Some(false)).unwrap());
+    let code = source("slow", r#"
+        await new Promise(resolve => setTimeout(resolve, 1400));
+        return {items:[{id:"one", title:"影片", type:"movie"}]};
+    "#)
+    .replace("list({categoryId})", "async list({categoryId})")
+    .replace("https://media.example/item.mp4", &format!("{origin}/clip.mp4"));
+    manager.import_code(code, None, false).await.unwrap();
+
+    let short = dispatch(&manager, "source.check".into(), json!({
+        "id": "fixture.slow", "requestId": "timeout-one", "timeoutSec": 1,
+    })).await.unwrap();
+    assert_eq!(short["check"]["state"], "review");
+    assert_eq!(short["check"]["evidence"][0]["label"], "检测超时");
+    let invalid = dispatch(&manager, "source.check".into(), json!({
+        "id": "fixture.slow", "requestId": "timeout-invalid", "timeoutSec": 0,
+    })).await.unwrap_err();
+    assert_eq!(invalid.code, "INVALID_ARGUMENT");
+
+    assert_eq!(check(&manager, "slow").await["check"]["state"], "available");
+    server.abort();
+}
+
+#[tokio::test]
 async fn broken_playback_can_be_marked_invalid_without_disabling_the_plugin() {
     let directory = tempfile::tempdir().unwrap();
     let manager = Arc::new(PluginManager::open(directory.path().into()).unwrap());

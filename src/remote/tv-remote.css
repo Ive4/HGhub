@@ -1,0 +1,204 @@
+.tv-remote-overlay {
+  --remote-gap: clamp(24px, 2vw, 40px);
+  --remote-qr-size: clamp(184px, 16.5vw, 256px);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding: var(--tv-y, 16px) var(--tv-x, 16px);
+}
+
+.tv-remote-dialog {
+  width: min(100%, 48rem);
+  max-width: none;
+  max-height: 100%;
+  padding: var(--remote-gap);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-color: var(--surface-border);
+  background: var(--p-s1);
+  box-shadow: var(--hg-panel-rim);
+  font-size: clamp(16px, 1.3vw, 24px);
+}
+
+.tv-remote-header {
+  grid-area: header;
+  margin-bottom: var(--remote-gap);
+}
+
+.tv-remote-header h2 {
+  font-size: clamp(24px, 2vw, 36px);
+  line-height: 1.2;
+}
+
+.tv-remote-dialog button {
+  min-height: max(44px, var(--tv-control, 44px));
+  height: auto;
+  padding: 6px .8em;
+  border-radius: var(--r-sm);
+  background: var(--hg-quiet-button-glass);
+  color: var(--p-on);
+  white-space: nowrap;
+}
+
+.tv-remote-dialog button:focus-visible {
+  outline: 2px solid var(--hg-focus);
+  outline-offset: 3px;
+}
+
+.tv-remote-dialog button:disabled { opacity: .5; }
+
+.tv-remote-scan,
+.tv-remote-connection {
+  grid-area: connection;
+  margin-top: 0;
+}
+
+.tv-remote-pair img {
+  width: var(--remote-qr-size);
+  height: var(--remote-qr-size);
+  max-width: 100%;
+  object-fit: contain;
+  border-radius: var(--r-md);
+}
+
+.tv-remote-scan > button {
+  background: var(--hg-button-glass);
+  color: var(--p-on);
+  box-shadow: var(--hg-button-rim);
+  font-weight: 600;
+}
+
+.tv-remote-pair [role="status"],
+.tv-remote-dialog .text-sm {
+  color: var(--p-mut);
+  font-size: clamp(14px, 1.05vw, 19px);
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-remote-connection {
+  padding: var(--remote-gap);
+  border-radius: var(--r-md);
+  background: var(--p-s2);
+}
+
+.tv-remote-connection > [role="status"] {
+  font-size: 1.2em;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+
+.tv-remote-dialog .tv-remote-switch {
+  grid-area: switch;
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.tv-remote-switch-track {
+  width: 46px;
+  height: 26px;
+  flex: none;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--p-s4);
+}
+
+.tv-remote-switch-track::before {
+  content: "";
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--p-mut);
+}
+
+.tv-remote-switch[aria-checked="true"] .tv-remote-switch-track {
+  background: var(--p-primary);
+}
+
+.tv-remote-switch[aria-checked="true"] .tv-remote-switch-track::before {
+  transform: translateX(20px);
+  background: white;
+}
+
+.tv-remote-devices {
+  grid-area: devices;
+  max-height: min(25rem, 45vh);
+  margin-inline: -8px;
+  padding: 8px;
+  scroll-padding: 8px;
+  border-color: var(--surface-border);
+}
+
+.tv-remote-devices section[data-empty] { display: none; }
+.tv-remote-devices section:last-of-type { margin-bottom: 0; }
+
+.tv-remote-devices h3 {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--surface-border);
+  font-weight: 650;
+}
+
+.tv-remote-devices h3 ~ div + div {
+  border-top: 1px solid var(--surface-border);
+}
+
+.tv-remote-devices .break-all {
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.tv-remote-message {
+  grid-area: message;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 600px) {
+  .tv-remote-scan[data-has-code] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: 1fr 1fr;
+    gap: 12px var(--remote-gap);
+  }
+
+  .tv-remote-pair { display: contents; }
+  .tv-remote-pair img { grid-row: 1 / span 2; }
+  .tv-remote-pair > div { align-self: end; }
+
+  .tv-remote-scan[data-has-code] > button {
+    align-self: start;
+    justify-self: start;
+    margin-top: 0;
+  }
+}
+
+@media (max-width: 599px) {
+  .tv-remote-pair {
+    flex-direction: column;
+    align-items: start;
+  }
+}
+
+@media (min-width: 900px) {
+  .tv-remote-dialog[data-has-devices] {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    grid-template-areas:
+      "header header"
+      "switch devices"
+      "connection devices"
+      "message message";
+    column-gap: var(--remote-gap);
+    align-items: start;
+    width: min(100%, clamp(62rem, 65vw, 72rem));
+  }
+
+  .tv-remote-devices {
+    margin: 0 -8px 0 0;
+    padding-inline-start: var(--remote-gap);
+    border-top: 0;
+    border-inline-start: 1px solid var(--surface-border);
+  }
+}

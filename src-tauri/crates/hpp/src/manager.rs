@@ -18,6 +18,8 @@ use std::{
 
 #[path = "distribution.rs"]
 mod distribution;
+#[path = "content_snapshot.rs"]
+mod content_snapshot;
 #[path = "endpoints.rs"]
 mod endpoints;
 #[path = "plugin_groups.rs"]
@@ -62,6 +64,7 @@ struct Installed {
     logs: Logs,
     error: Option<PluginError>,
     revision: String,
+    code_digest: String,
     retired: bool,
     source_health: source_health::SavedCheck,
 }
@@ -99,6 +102,7 @@ pub struct PluginManager {
     pub(crate) playback_gate: tokio::sync::RwLock<()>,
     pub(crate) resolver_preferences: crate::resolver_preferences::ResolverPreferences,
     pub sessions: crate::media::MediaSessions,
+    pub(crate) disk_cache: Arc<crate::disk_cache::DiskCache>,
     pub library: crate::library::Library,
 }
 impl PluginManager {
@@ -106,6 +110,10 @@ impl PluginManager {
         Self::with_mode(root, None)
     }
     pub fn with_mode(root: PathBuf, strict: Option<bool>) -> Result<Self> {
+        let cache_dir = root.join(".cache");
+        Self::with_cache_dir(root, cache_dir, strict)
+    }
+    pub fn with_cache_dir(root: PathBuf, cache_dir: PathBuf, strict: Option<bool>) -> Result<Self> {
         std::fs::create_dir_all(&root)?;
         let cooldown: Arc<Mutex<HashMap<String, Instant>>> = Default::default();
         let mut plugins = BTreeMap::new();
@@ -121,6 +129,7 @@ impl PluginManager {
             let dir = root.join(&indexed.id);
             let code = std::fs::read_to_string(dir.join("plugin.js"));
             let health = source_health::SavedCheck::open(&dir, code.as_deref().unwrap_or_default());
+            let code_digest = crate::disk_cache::digest(code.as_deref().unwrap_or_default());
             let recovered = code
                 .map_err(PluginError::from)
                 .and_then(|code| runtime::inspect(&code));
@@ -137,7 +146,7 @@ impl PluginManager {
                 Ok(_) => error = Some(PluginError::invalid("插件文件与索引身份不一致")),
                 Err(e) => error = Some(e),
             }
-            let mut installed = Self::installed(dir, entry, strict, cooldown.clone(), health)?;
+            let mut installed = Self::installed(dir, entry, strict, cooldown.clone(), health, code_digest)?;
             installed.error = error;
             plugins.insert(indexed.id, Arc::new(tokio::sync::Mutex::new(installed)));
         }
@@ -146,6 +155,7 @@ impl PluginManager {
         let resolver_preferences = crate::resolver_preferences::ResolverPreferences::open(
             root.join("resolver-preferences.json"),
         )?;
+        let disk_cache = Arc::new(crate::disk_cache::DiskCache::open(&root, cache_dir)?);
         Ok(Self {
             media_capabilities: Default::default(),
             root,
@@ -161,6 +171,7 @@ impl PluginManager {
             playback_gate: Default::default(),
             resolver_preferences,
             sessions: Default::default(),
+            disk_cache,
             library,
         })
     }
@@ -212,6 +223,7 @@ impl PluginManager {
         strict: Option<bool>,
         cooldown: Arc<Mutex<HashMap<String, Instant>>>,
         source_health: source_health::SavedCheck,
+        code_digest: String,
     ) -> Result<Installed> {
         std::fs::create_dir_all(&dir)?;
         Ok(Installed {
@@ -227,6 +239,7 @@ impl PluginManager {
             logs: Default::default(),
             error: None,
             revision: uuid::Uuid::new_v4().to_string(),
+            code_digest,
             retired: false,
             source_health,
         })
@@ -277,6 +290,7 @@ impl PluginManager {
                 group_disabled: configuration.group_disabled,
                 source_invalid: configuration.source_invalid,
                 settings: configuration.settings,
+                endpoint: configuration.endpoint,
                 ..plugin.entry.clone()
             });
             staged.push((plugin, next));
@@ -290,7 +304,8 @@ impl PluginManager {
             if let Some(next) = next {
                 let enable_changed = plugin.entry.effective_enabled() != next.effective_enabled();
                 let settings_changed = Self::settings(&plugin.entry) != Self::settings(&next);
-                if enable_changed || settings_changed {
+                let endpoint_changed = plugin.entry.endpoint != next.endpoint;
+                if enable_changed || settings_changed || endpoint_changed {
                     self.sessions.release_plugin(&next.meta.id);
                     if let Some(worker) = plugin.worker.take() {
                         worker.stop();
@@ -298,7 +313,7 @@ impl PluginManager {
                     plugin.error = None;
                 }
                 // Keep a staged update usable when the plugin is paused before installation.
-                if settings_changed {
+                if settings_changed || endpoint_changed {
                     plugin.revision = uuid::Uuid::new_v4().to_string();
                 }
                 plugin.entry = next;
@@ -628,6 +643,25 @@ impl PluginManager {
         let meta = tokio::task::spawn_blocking(move || runtime::inspect(&copy))
             .await
             .map_err(|_| PluginError::internal("插件检查失败"))??;
+        self.install_code_locked(
+            code, meta, source, origin, allow_downgrade, enabled, expected_revision, restoring,
+            &cancel,
+        )
+        .await
+    }
+
+    async fn install_code_locked(
+        &self,
+        code: String,
+        meta: Meta,
+        source: Option<String>,
+        origin: Option<PluginOrigin>,
+        allow_downgrade: bool,
+        enabled: Option<bool>,
+        expected_revision: Option<&str>,
+        restoring: bool,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<PluginInfo> {
         if cancel.is_cancelled() {
             return Err(PluginError::cancelled());
         }
@@ -721,6 +755,7 @@ impl PluginManager {
             self.strict,
             self.cooldown.clone(),
             health,
+            crate::disk_cache::digest(&code),
         )?;
         if let Some(old) = old_guard.as_ref() {
             p.store = old.store.clone();
@@ -803,6 +838,8 @@ impl PluginManager {
             return Err(PluginError::invalid("插件目录越界"));
         }
         std::fs::remove_dir_all(target)?;
+        self.disk_cache.remove_provider(id);
+        self.sessions.remove_provider_cache(id);
         Ok(())
     }
     pub async fn call_transfer(
@@ -812,7 +849,7 @@ impl PluginManager {
         params: Transfer,
         request_id: String,
     ) -> Result<Transfer> {
-        self.call_scoped(id, method, params, request_id, false)
+        self.call_scoped(id, method, params, request_id, false, false)
             .await
     }
     pub(crate) async fn call_scoped(
@@ -822,6 +859,7 @@ impl PluginManager {
         mut params: Transfer,
         request_id: String,
         user_auth: bool,
+        refresh_http: bool,
     ) -> Result<Transfer> {
         if request_id.is_empty() || request_id.len() > 128 {
             return Err(PluginError::invalid("requestId 无效"));
@@ -853,6 +891,7 @@ impl PluginManager {
                 params,
                 meta.budget(method),
                 user_auth && method == "auth.submit",
+                refresh_http,
             )
             .await
             .map_err(|mut e| {
@@ -977,6 +1016,22 @@ impl PluginManager {
         }
         Ok(p.network.clone())
     }
+    pub(crate) async fn disk_media_scope(&self, id: &str, revision: &str) -> Option<Value> {
+        let plugin = self.get(id).await.ok()?;
+        let plugin = plugin.lock().await;
+        (plugin.revision == revision && plugin.entry.effective_enabled() && !plugin.retired)
+            .then(|| json!([plugin.code_digest, plugin.entry.endpoint, plugin.entry.settings]))
+    }
+
+    pub(crate) async fn http_cache_bytes(&self, clear: bool) -> usize {
+        let mut total = self.sessions.playlist_cache_bytes(clear);
+        let plugins: Vec<_> = self.plugins.read().await.values().cloned().collect();
+        for plugin in plugins {
+            total += plugin.lock().await.network.response_cache_bytes(clear);
+        }
+        total
+    }
+
     pub(crate) async fn with_asset_provider(
         &self,
         id: &str,

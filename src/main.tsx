@@ -3,6 +3,7 @@ import "./index.css";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import CacheSettings from "./plugins/CacheSettings";
 import { AppProvider } from "./store";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -18,10 +19,18 @@ window.addEventListener("unhandledrejection", (e) => {
   report("reject", String((e.reason && (e.reason.stack || e.reason.message)) || e.reason));
 });
 
+const view = new URLSearchParams(window.location.search);
+const cacheWindow = view.get("view") === "cache-settings";
+if (cacheWindow) {
+  const theme = view.get("theme") === "light" ? "light" : "dark";
+  document.documentElement.classList.toggle("theme-light", theme === "light");
+  document.documentElement.style.colorScheme = theme;
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <AppProvider>
+    {cacheWindow ? <CacheSettings/> : <AppProvider>
       <App />
-    </AppProvider>
+    </AppProvider>}
   </React.StrictMode>,
 );

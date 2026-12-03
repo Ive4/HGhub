@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "HGhub",
-  "version": "0.0.6",
-  "identifier": "com.hghub.player",
+  "productName": "自由爱TV",
+  "mainBinaryName": "freelove-tv",
+  "version": "0.1.0",
+  "identifier": "com.freelove.player",
   "build": {
     "beforeDevCommand": "node scripts/sync-android-network.mjs && pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "HGhub",
+        "title": "自由爱TV",
         "width": 1200,
         "height": 675,
         "minWidth": 640,

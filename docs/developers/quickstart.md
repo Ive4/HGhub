@@ -41,7 +41,7 @@ return { items: response.data.items.map(row => ({ id: String(row.id), title: row
 
 ## 外部播放
 
-无法在应用内播放时，返回 `{ kind: "external", url, external: { app: "播放器名称" } }`。允许 HTTP(S)、magnet、ed2k、rtsp、rtmp；`app` 和 `mime` 只是提示，不指定执行程序。宿主显示目标地址，用户点“确认打开”后交给系统默认处理程序，缺少程序时显示失败。外部打开不附加资源请求头、Cookie 或变换；不可依赖这些条件才能访问的链接不适合此路径。预加载不会打开外部应用。
+协议保留 `{ kind: "external", url, external: { app: "播放器名称" } }`，供将来支持外部播放使用。目前宿主会过滤此类流；如果没有其他可播放的流，则返回 `UNSUPPORTED`。插件应优先提供应用内可播放的流。
 
 ## 字幕
 

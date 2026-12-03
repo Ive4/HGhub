@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { pluginCommand, releaseMedia, type InstalledPlugin } from "./client";
-import { readMetadata } from './metadataCache';
+import { contentSnapshot, metadataCacheGeneration, peekMetadata, readMetadata, storeMetadata } from './metadataCache';
 
 /** Own requests for the lifetime of a view, including requests omitting ctx.signal. */
 export function usePluginRequests() {
@@ -33,12 +33,28 @@ export function usePluginRequests() {
       return result;
     } finally { pending.current.delete(requestId); }
   }, []);
-  const read = useCallback(async <T,>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>, refresh = false): Promise<T> => {
+  const read = useCallback(async <T,>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>, refresh = false, preview?: (value: T) => void): Promise<T> => {
     const epoch = generation.current;
     if (!mounted.current) throw { code: 'CANCELLED', message: '页面已关闭' };
+    if (preview && !refresh && peekMetadata(plugin, method, args) === undefined) {
+      const saved = await contentSnapshot<T>(plugin, method, args).catch(() => null);
+      if (!mounted.current || generation.current !== epoch) throw { code: 'CANCELLED', message: '请求已取消' };
+      if (saved !== null) preview(saved);
+    }
     const value = await readMetadata<T>(plugin, method, args, refresh);
     if (!mounted.current || generation.current !== epoch) throw { code: 'CANCELLED', message: '请求已取消' };
     return value;
   }, []);
-  return Object.assign(request, { cancelAll, read });
+  const readSearch = useCallback(async <T,>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>): Promise<T> => {
+    const epoch = generation.current;
+    const cacheEpoch = metadataCacheGeneration();
+    const saved = peekMetadata<T>(plugin, method, args);
+    if (saved !== undefined) return saved;
+    const value = await request<T>('call', { id: plugin.meta.id, method, args });
+    if (mounted.current && generation.current === epoch && metadataCacheGeneration() === cacheEpoch) {
+      storeMetadata(plugin, method, args, value);
+    }
+    return value;
+  }, [request]);
+  return Object.assign(request, { cancelAll, read, readSearch });
 }

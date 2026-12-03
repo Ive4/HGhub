@@ -1,11 +1,13 @@
-package com.hghub.player
+package com.freelove.player
 
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -19,6 +21,9 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    if (!television && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isNavigationBarContrastEnforced = false
+    }
     if (television) {
       WindowCompat.getInsetsController(window, window.decorView).apply {
         systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -32,6 +37,16 @@ class MainActivity : TauriActivity() {
     if (television) {
       webView.settings.userAgentString += " HGhubTV"
       webView.requestFocus()
+    } else {
+      ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
+        val bottom = mobileDockInset(insets, view.resources.displayMetrics.density.toDouble())
+        webView.evaluateJavascript(
+          "if (document.documentElement) document.documentElement.style.setProperty('--mobile-dock-inset', '${bottom}px')",
+          null,
+        )
+        ViewCompat.onApplyWindowInsets(view, insets)
+      }
+      ViewCompat.requestApplyInsets(webView)
     }
   }
 

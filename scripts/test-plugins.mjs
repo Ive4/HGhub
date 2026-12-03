@@ -21,7 +21,7 @@ import { testFrontend } from "./test-frontend.mjs";
 import { testPreferences } from "./test-preferences.mjs";
 import { testSourceManagement } from "./test-source-management.mjs";
 import { testPluginSync } from "./test-plugin-sync.mjs";
-import { testAndroidTv } from "./test-android-tv.mjs";
+import { testAndroidTv, testDesktopRemoteNavigation, testPhoneRemote } from "./test-android-tv.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = join(root, "test-results", "plugins", new Date().toISOString().replace(/[:.]/g, "-"));
@@ -88,7 +88,7 @@ try {
     headers["Content-Length"] = body.length; res.writeHead(status, headers); res.end(req.method === "HEAD" ? undefined : body);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve)); const base = `http://127.0.0.1:${server.address().port}`;
-  vite = await createViteServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false } }); await vite.listen(); const ui = vite.resolvedUrls.local[0];
+  vite = await createViteServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false, watch: null } }); await vite.listen(); const ui = vite.resolvedUrls.local[0];
   const errors = [];
   const connectPage = async page => {
     page.on("pageerror", e => errors.push(e.message));
@@ -98,8 +98,14 @@ try {
   await connectPage(page);
   if (!process.argv.includes("--frontend") && !process.argv.includes("--experience")) await page.addInitScript(() => { if (!localStorage.getItem("hpp.preferences")) localStorage.setItem("hpp.preferences", JSON.stringify({ homeMode: "multiple", homeIds: [], autoNext: false })); });
   await page.goto(`${ui}tests/plugins.html`);
-  if (process.argv.includes("--android-tv")) {
+  if (process.argv.includes("--desktop-remote-navigation")) {
+    await testDesktopRemoteNavigation({ browser, connectPage, dispatch, base, ui, root, report });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes("--android-tv")) {
     await testAndroidTv({ browser, connectPage, dispatch, base, ui, root, report });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes("--phone-remote")) {
+    await testPhoneRemote({ browser, connectPage, ui, root, report });
     assert.deepEqual(errors, []);
   } else if (process.argv.includes("--preferences")) {
     await testPreferences({ page, browser, dispatch, base, ui, output, report });
@@ -235,8 +241,12 @@ try {
   assert((await dispatch({ action:"remove", params:{id:"fixture.selection-resolver"} })).ok);
   await page.evaluate(() => window.dispatchEvent(new Event("hpp.changed")));
   await page.getByRole("textbox", { name: "搜索所有插件" }).fill("fail"); await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click(); await page.getByRole("alert").filter({ hasText: "虚构源暂时不可用" }).waitFor();
-  await openPluginCenter(page); await page.getByRole("switch", { name: /^启用 / }).click(); await page.getByText("已停用", { exact: true }).waitFor({ state: "attached" }); await page.getByRole("switch", { name: /^启用 / }).click(); await page.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
-  await page.reload(); await openPluginCenter(page); await page.getByText("已就绪", { exact: true }).waitFor({ state: "attached" });
+  await openPluginCenter(page);
+  const sourceSwitch = checked => page.getByRole("switch", { name: /^启用 /, checked });
+  await sourceSwitch(true).click();
+  await sourceSwitch(false).click();
+  await sourceSwitch(true).waitFor();
+  await page.reload(); await openPluginCenter(page); await sourceSwitch(true).waitFor();
   const preference = await page.evaluate(() => JSON.parse(localStorage.getItem("hpp.playback.servers"))[JSON.stringify(["source", "fixture.local"])]);
   assert.equal(preference, "source-backup");
   report.passed.push("Source streams and playback servers can be selected while preserving the current position, and stage-scoped server choices persist across episodes and reload");
@@ -276,7 +286,7 @@ try {
   await page.waitForFunction(() => document.querySelector("video")?.paused);
   await page.getByRole("button",{name:"关闭面板"}).click();
   await page.getByRole("button",{name:"返回",exact:true}).click();
-  await rail.getByRole("button", { name: "我的片库", exact: true }).click();
+  await rail.getByRole("button", { name: "我的", exact: true }).click();
   await page.locator(".hpp-local-library").getByRole("heading", { name: "重命名虚构影院", exact: true }).waitFor();
   await page.getByRole("navigation",{name:"片库分栏"}).getByRole("button", { name: /^历史/ }).click();
   await page.locator(".hpp-local-entry").filter({has:page.getByRole("heading",{name:"重命名虚构影院"})}).getByRole("button", { name: "继续观看", exact: true }).click();
@@ -434,23 +444,19 @@ try {
   report.passed.push("Chained resolver auth failure uses host-owned provider identity, ignores spoofed details, opens the resolver login panel and clears the login prompt after success");
   assert((await dispatch({action:"import",params:{code:formCode}})).ok);
   assert((await dispatch({action:"call",params:{id:"fixture.forms",method:"auth.submit",args:{methodId:"direct",values:{}},requestId:"cloud-login"}})).ok);
+  const cloud = await dispatch({action:"call",params:{id:"fixture.forms",method:"library.listMedia",args:{kind:"favorites"},requestId:"cloud-library"}});
+  assert(cloud.ok);
+  assert.equal(cloud.value.items[0].title,"云端虚构收藏");
+  const item = { ...cloud.value.items[0], episodeCount:6 };
+  assert((await dispatch({action:"library.put",params:{pluginId:"fixture.forms",item,favorite:true}})).ok);
+  assert((await dispatch({action:"library.tracking.sync",params:{pluginId:"fixture.forms",item,playlistId:"main",enable:true,
+    episodes:Array.from({length:6},(_,index)=>({id:`ep:${index+1}`,index:index+1,label:`第 ${index+1} 集`})),
+  }})).ok);
   await page.reload();
-  await rail.getByRole("button", { name: "我的片库", exact: true }).click();
-  await page.getByRole("button", { name: "来自片源", exact: true }).click();
-  const account=page.locator("section.hpp-account").filter({has:page.getByRole("heading",{name:"虚构账号与表单",exact:true})});
-  await account.getByText("虚构观众",{exact:true}).waitFor();
-  await account.getByRole("button",{name:"云端收藏",exact:true}).click();
-  await account.getByRole("button",{name:/云端虚构收藏/}).waitFor();
-  await account.getByRole("button",{name:"本页导入到本地片库",exact:true}).click();
-  await account.getByRole("status").filter({hasText:"本页条目已导入本地收藏"}).waitFor();
-  await page.getByRole("navigation",{name:"片库分栏"}).getByRole("button", { name: /^收藏/ }).click();
-  await page.locator(".hpp-local-library").getByRole("heading",{name:"云端虚构收藏",exact:true}).waitFor();
-  assert((await dispatch({action:"library.put",params:{pluginId:"fixture.forms",item:{id:"cloud-one",title:"云端虚构收藏"},tracking:true}})).ok);
-  await page.reload();
-  await rail.getByRole("button", { name: "我的片库", exact: true }).click();
-  await page.getByRole("button",{name:"只看追更",exact:true}).click();
+  await rail.getByRole("button", { name: "我的", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "来自片源", exact: true }).count(), 0);
   await page.getByRole("button",{name:"检查追更",exact:true}).click();
-  await page.getByText(/更新至第七集/).waitFor();
+  await page.getByText("更新至第 7 集", {exact:true}).waitFor();
   const afterUpdates=await dispatch({action:"library.list",params:{}});
   assert(afterUpdates.ok);assert(!afterUpdates.value.some(e=>e.mediaId==="not-requested"));
   const imported=afterUpdates.value.find(e=>e.pluginId==="fixture.forms"&&e.mediaId==="cloud-one");
@@ -458,10 +464,10 @@ try {
   await page.screenshot({path:join(output,"plugin-library.png")});
   await dispatch({action:"remove",params:{id:"fixture.forms"}});
   await page.reload();
-  await rail.getByRole("button",{name:"我的片库",exact:true}).click();
+  await rail.getByRole("button",{name:"我的",exact:true}).click();
   const unavailable=page.locator(".hpp-local-library .hpp-local-entry").filter({has:page.getByRole("heading",{name:"云端虚构收藏",exact:true})});
   await unavailable.getByText(/来源不可用/).waitFor();assert(await unavailable.getByRole("button",{name:"查看作品",exact:true}).isDisabled());
-  report.passed.push("My page provider account, cloud-list import into local favorites, batched tracking updates, unsolicited update IDs ignored and removed-provider favorites retained as unavailable");
+  report.passed.push("Account libraries remain callable through the host, while favorites mark new episodes from confirmed playlists and retain unavailable sources");
   await testPluginSocial({ page, dispatch, root, base, output, report, rail });
   await testPluginExtraContent({ page, dispatch, root, base, output, report, rail });
   await testPluginFeed({ page, dispatch, root, base, output, report, rail });

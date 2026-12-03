@@ -77,11 +77,12 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
   const chosen = host.prefs.homeMode === "all" ? available : host.prefs.homeIds.flatMap(id => available.find(p => p.meta.id === id) || []).slice(0, host.prefs.homeMode === "single" ? 1 : undefined);
   const signature = chosen.map(p => p.meta.id + p.revision).join("|");
   const [queue, setQueue] = useState<QueueItem[]>([]), [index, setIndex] = useState(0), [busy, setBusy] = useState(false);
+  const [snapshot, setSnapshot] = useState<QueueItem | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({}), [round, setRound] = useState(0);
   const pages = useRef(new Map<string, SourcePage>()), generation = useRef(0), loading = useRef(false), ids = useRef(new Set<string>());
   const [more, setMore] = useState(false);
   const load = async (advance = false) => {
-    if (loading.current) return;
+    if (!active || loading.current) return;
     loading.current = true; setBusy(true);
     const epoch = generation.current;
     let appended = false;
@@ -94,7 +95,7 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
           const method = plugin.methods.includes("feed.list") ? "feed.list" : plugin.methods.includes("home.getSections") ? "home.getSections" : "catalog.list";
           const args: Record<string, unknown> = {};
           if (method === "catalog.list") {
-            const categories = await request<Category[]>("call", { id, method: "catalog.getCategories", args: {} });
+            const categories = await request.read<Category[]>(plugin, "catalog.getCategories", {});
             const category = shuffle(categories)[0];
             args.categoryId = category?.children?.[0]?.id || category?.id;
             if (!args.categoryId) { if (epoch === generation.current) pages.current.set(id, { method, args, done: true, seen: new Set() }); return []; }
@@ -102,7 +103,14 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
           state = { method, args, done: false, seen: new Set() };
         }
         if (epoch !== generation.current) return [];
-        const result = await request<Page<MediaItem> | Page<Section>>("call", { id, method: state.method, args: { ...state.args, cursor: state.cursor, limit: 20 } });
+        const method = state.method;
+        const result = await request.read<Page<MediaItem> | Page<Section>>(plugin, method,
+          { ...state.args, cursor: state.cursor, limit: 20 }, false, !state.cursor ? saved => {
+            if (epoch !== generation.current) return;
+            const item = method === "home.getSections" ? (saved as Page<Section>).items.find(section => section.items.length)?.items[0]
+              : (saved as Page<MediaItem>).items[0];
+            if (item) setSnapshot(old => old ?? { plugin, item });
+          } : undefined);
         if (epoch !== generation.current) return [];
         if (state.cursor) state.seen.add(state.cursor);
         state.done = !result.next || state.seen.has(result.next);
@@ -131,12 +139,17 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
   };
   useEffect(() => {
     generation.current++; request.cancelAll(); pages.current.clear(); ids.current.clear(); loading.current = false;
-    setQueue([]); setIndex(0); setErrors({}); setMore(false); void load();
+    setQueue([]); setSnapshot(null); setIndex(0); setErrors({}); setMore(false); void load();
     return () => { generation.current++; request.cancelAll(); };
   }, [signature, round]);
+  useEffect(() => {
+    if (active && !pages.current.size) void load();
+  }, [active]);
   const next = () => { if (!active) return; if (index + 1 < queue.length) setIndex(index + 1); else if (more && !busy) void load(true); };
   const previous = () => { if (active) setIndex(Math.max(0, index - 1)); };
   const current = queue[index];
+  const snapshotCover = !current && (snapshot?.item.backdrop || snapshot?.item.cover);
+  const [snapshotPoster] = useAssetUrls(snapshot?.plugin.meta.id || "", snapshotCover ? [snapshotCover] : []);
   const before = queue[index - 1], after = queue[index + 1];
   const beforePoster = useAssetUrls(before?.plugin.meta.id || '', before?.item.cover ? [before.item.cover] : [])[0];
   const afterPoster = useAssetUrls(after?.plugin.meta.id || '', after?.item.cover ? [after.item.cover] : [])[0];
@@ -150,7 +163,7 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
   }, [active, after?.plugin.meta.id, after?.plugin.revision, after?.item.id]);
   return <div className="legacy-home">
     {current ? <PluginMediaDetail key={JSON.stringify([current.plugin.meta.id,current.plugin.revision,current.item.id])} active={active} plugin={current.plugin} mediaId={current.item.id} entryEpisodeId={current.item.entryEpisodeId} entryItem={current.item} manage={manage} onSwitch={(pluginId,mediaId,start)=>app.push({kind:"media",pluginId,mediaId,start})} presentation={{mode:"preview",onChooseSource:settings,title:current.item.title,queueIndex:index,total:queue.length,onNext:index+1<queue.length||more?next:undefined,onPrevious:index?previous:undefined,nextPreview:after?{title:after.item.title,poster:afterPoster}:undefined,previousPreview:before?{title:before.item.title,poster:beforePoster}:undefined}}/>
-      : <div className="cinema-home-empty"><h1>{busy?"正在加载…":available.length?"暂无可播放内容":"添加片源后开始观看"}</h1>{!busy&&<button onClick={available.length?settings:manage}>{available.length?"选择片源":"添加片源"}</button>}</div>}
+      : <div className="cinema-home-empty">{snapshotPoster&&<img src={snapshotPoster} alt="" className="w-auto max-w-1/2 max-h-[42vh] rounded-lg object-contain"/>}<h1>{snapshot?.item.title ?? (busy?"正在加载…":available.length?"暂无可播放内容":"添加片源后开始观看")}</h1>{!busy&&<button onClick={available.length?settings:manage}>{available.length?"选择片源":"添加片源"}</button>}</div>}
     {!!Object.keys(errors).length&&<details className="hpp-home-errors"><summary>{Object.keys(errors).length} 个片源暂不可用</summary>{Object.values(errors).map(e=><Notice key={e} error={e}/>)}<button onClick={()=>void load()}>重试片源</button></details>}
   </div>;
 }

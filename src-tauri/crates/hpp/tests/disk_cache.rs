@@ -1,0 +1,531 @@
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::get,
+    Router,
+};
+use hghub_hpp::{ipc::dispatch, PluginManager};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+#[tokio::test]
+async fn cache_limits_save_independently_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::open(dir.path().into()).unwrap());
+    let get = || ("cache.state".to_owned(), json!({}));
+    let (action, params) = get();
+    let state = dispatch(&manager, action, params).await.unwrap();
+    let mobile = cfg!(any(
+        target_os = "android",
+        target_os = "ios",
+        target_env = "ohos"
+    ));
+    let (images, video) = if mobile { (480, 512) } else { (992, 3072) };
+    assert_eq!(state["images"]["limitMb"], images);
+    assert_eq!(state["video"]["limitMb"], video);
+    let state = dispatch(
+        &manager,
+        "cache.set".into(),
+        json!({"kind":"video","limitMb":0}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(state["video"]["limitMb"], 0);
+    assert_eq!(state["images"]["limitMb"], images);
+    assert!(dispatch(
+        &manager,
+        "cache.set".into(),
+        json!({"kind":"images","limitMb":-1})
+    )
+    .await
+    .is_err());
+    assert!(dispatch(
+        &manager,
+        "cache.set".into(),
+        json!({"kind":"plugins","limitMb":2})
+    )
+    .await
+    .is_err());
+    drop(manager);
+    let manager = Arc::new(PluginManager::open(dir.path().into()).unwrap());
+    let (action, params) = get();
+    let state = dispatch(&manager, action, params).await.unwrap();
+    assert_eq!(state["video"]["limitMb"], 0);
+    assert!(state["plugins"].get("limitMb").is_none());
+}
+
+#[derive(Default)]
+struct Upstream {
+    hits: HashMap<String, usize>,
+    validated: HashMap<String, usize>,
+    version: usize,
+    ranges: Vec<String>,
+}
+
+const PLUGIN: &str = r#"
+export const meta = { id: "fixture.disk-cache", name: "Cache fixture", version: "1.0.0", protocol: 1, allowInsecureHttp: true };
+export default () => ({ media: {
+  getDetail() { return { id: "one", title: "one", episodeCount: 12, totalEpisodes: 24, playlists: [{ id: "main", episodes: [{id:"ep1",index:1}] }] }; },
+  resolvePlayback() { return { streams: [] }; }
+} });
+"#;
+
+async fn upstream() -> (String, Arc<Mutex<Upstream>>, tokio::task::JoinHandle<()>) {
+    let state = Arc::new(Mutex::new(Upstream::default()));
+    let router = Router::new()
+        .route(
+            "/:name",
+            get(
+                |State(state): State<Arc<Mutex<Upstream>>>,
+                 Path(name): Path<String>,
+                 headers: HeaderMap| async move {
+                    let mut state = state.lock().unwrap();
+                    *state.hits.entry(name.clone()).or_default() += 1;
+                    let etag = format!("\"v{}\"", state.version);
+                    if headers.contains_key("if-none-match") {
+                        *state.validated.entry(name.clone()).or_default() += 1;
+                    }
+                    if name == "prefix.mp4" {
+                        let version = state.version;
+                        let bytes = vec![b'a' + version as u8; 2 * 1024 * 1024 + 16];
+                        let total = bytes.len();
+                        let mut response = axum::http::Response::builder()
+                            .header("cache-control", "public, max-age=60")
+                            .header("content-type", "video/mp4")
+                            .header("etag", &etag);
+                        if let Some(range) =
+                            headers.get("range").and_then(|value| value.to_str().ok())
+                        {
+                            state.ranges.push(range.into());
+                            if headers
+                                .get("if-range")
+                                .is_none_or(|value| value == etag.as_str())
+                            {
+                                let (start, end) = range
+                                    .strip_prefix("bytes=")
+                                    .unwrap()
+                                    .split_once('-')
+                                    .unwrap();
+                                let start: usize = start.parse().unwrap();
+                                let end = end.parse::<usize>().unwrap_or(total - 1).min(total - 1);
+                                response = response.status(206).header(
+                                    "content-range",
+                                    format!("bytes {start}-{end}/{total}"),
+                                );
+                                return response
+                                    .body(axum::body::Body::from(bytes[start..=end].to_vec()))
+                                    .unwrap();
+                            }
+                        }
+                        return response.body(axum::body::Body::from(bytes)).unwrap();
+                    }
+                    let (cache_control, mime, body) = match name.as_str() {
+                        "poster.png" => (
+                            "public, max-age=60",
+                            "image/png",
+                            format!("poster {}", state.version),
+                        ),
+                        "changing.png" => {
+                            ("no-cache", "image/png", format!("poster {}", state.version))
+                        }
+                        "private.png" => (
+                            "no-store",
+                            "image/png",
+                            format!("private {}", state.version),
+                        ),
+                        "vod.m3u8" => (
+                            "no-cache",
+                            "application/vnd.apple.mpegurl",
+                            "#EXTM3U\n#EXTINF:4,\nchunk.ts\n#EXT-X-ENDLIST\n".into(),
+                        ),
+                        "live.m3u8" => (
+                            "no-cache",
+                            "application/vnd.apple.mpegurl",
+                            "#EXTM3U\n#EXTINF:4,\nlive.ts\n".into(),
+                        ),
+                        "chunk.ts" | "live.ts" => {
+                            ("public, max-age=60", "video/mp2t", "segment bytes".into())
+                        }
+                        "captions.srt" => (
+                            "no-cache",
+                            "text/plain",
+                            "1\n00:00:00,000 --> 00:00:03,000\nSubtitle\n".into(),
+                        ),
+                        "count.json" => (
+                            "public, max-age=60",
+                            "application/json",
+                            json!({ "count": 12 + state.version }).to_string(),
+                        ),
+                        _ => (
+                            "no-cache",
+                            "text/javascript",
+                            PLUGIN.replace("1.0.0", &format!("1.0.{}", state.version)),
+                        ),
+                    };
+                    let common = [
+                        ("cache-control", cache_control.to_owned()),
+                        ("etag", etag.clone()),
+                        ("content-type", mime.to_owned()),
+                    ];
+                    if headers
+                        .get("if-none-match")
+                        .is_some_and(|value| value == etag.as_str())
+                    {
+                        return (StatusCode::NOT_MODIFIED, common, String::new()).into_response();
+                    }
+                    (StatusCode::OK, common, body).into_response()
+                },
+            ),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (base, state, server)
+}
+
+#[tokio::test]
+async fn series_details_keep_episode_counts_across_restarts_and_can_be_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Arc::new(PluginManager::open(dir.path().into()).unwrap());
+    let manager = open();
+    manager
+        .import_code(PLUGIN.into(), None, false)
+        .await
+        .unwrap();
+    let params =
+        || json!({"id":"fixture.disk-cache","method":"media.getDetail","args":{"id":"one"}});
+    let mut request = params();
+    request["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    request["saveSnapshot"] = json!(true);
+    dispatch(&manager, "call".into(), request).await.unwrap();
+    drop(manager);
+    let manager = open();
+    let saved = dispatch(&manager, "content.snapshot".into(), params())
+        .await
+        .unwrap();
+    assert_eq!(saved["episodeCount"], 12);
+    assert_eq!(saved["totalEpisodes"], 24);
+    assert_eq!(saved["playlists"][0]["episodes"][0]["id"], "ep1");
+    dispatch(&manager, "cache.clear".into(), json!({"kind":"content"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        dispatch(&manager, "content.snapshot".into(), params())
+            .await
+            .unwrap(),
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn refreshed_details_replace_a_snapshot_and_no_store_data_stays_in_memory() {
+    let (base, state, server) = upstream().await;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let code = PLUGIN.replace("getDetail()", "async getDetail({id})")
+        .replace("export default ()", "export default (hg)")
+        .replace("getDetail({id}) { return", &format!(
+            "getDetail({{id}}) {{ const response = await hg.http.fetch({{url:'{base}/' + (id==='private'?'private.png':'count.json')}}); return"
+        )).replace("episodeCount: 12", "episodeCount: id==='private'?9:JSON.parse(response.data).count");
+    manager.import_code(code, None, false).await.unwrap();
+    let get =
+        |id: &str| json!({"id":"fixture.disk-cache","method":"media.getDetail","args":{"id":id}});
+    for (id, version, fresh) in [("one", 0, false), ("one", 1, true), ("private", 1, false)] {
+        state.lock().unwrap().version = version;
+        let mut request = get(id);
+        request["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+        request["saveSnapshot"] = json!(true);
+        request["refreshHttp"] = json!(fresh);
+        dispatch(&manager, "call".into(), request).await.unwrap();
+    }
+    let snapshot = dispatch(&manager, "content.snapshot".into(), get("one"))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["episodeCount"], 13);
+    assert_eq!(state.lock().unwrap().validated["count.json"], 1);
+    assert_eq!(
+        dispatch(&manager, "content.snapshot".into(), get("private"))
+            .await
+            .unwrap(),
+        Value::Null
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn artwork_parameters_are_keyed_and_signed_urls_stay_session_local() {
+    let (base, state, server) = upstream().await;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    manager
+        .import_code(PLUGIN.into(), None, false)
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    for _ in 0..2 {
+        let images = [
+            "?w=200&format=webp",
+            "?w=400&format=webp",
+            "?w=200&signature=one",
+        ]
+        .map(|query| format!("{base}/poster.png{query}"));
+        let listing = dispatch(
+            &manager,
+            "assets.prepare".into(),
+            json!({"id":"fixture.disk-cache","assets":images,"cacheArtwork":true}),
+        )
+        .await
+        .unwrap();
+        for url in listing["urls"].as_array().unwrap() {
+            assert_eq!(
+                client
+                    .get(url.as_str().unwrap())
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap(),
+                "poster 0"
+            );
+        }
+        manager
+            .sessions
+            .release(listing["sessionId"].as_str().unwrap());
+    }
+    assert_eq!(state.lock().unwrap().hits["poster.png"], 4);
+    server.abort();
+}
+
+#[tokio::test]
+async fn replay_reuses_mp4_prefix_and_converted_subtitle_without_mixing_versions() {
+    let (base, state, server) = upstream().await;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let plugin = PLUGIN.replace("resolvePlayback() { return { streams: [] }; }", &format!(
+        "resolvePlayback() {{ return {{streams:[{{url:'{base}/prefix.mp4',format:'progressive'}}],subtitles:[{{url:'{base}/captions.srt',format:'srt'}}]}}; }}"
+    ));
+    manager.import_code(plugin, None, false).await.unwrap();
+    let client = reqwest::Client::new();
+    for version in [0, 0, 1] {
+        state.lock().unwrap().version = version;
+        let prepared = manager
+            .prepare_media(
+                "fixture.disk-cache",
+                json!({"mediaId":"one","episodeId":"ep1"}),
+                0,
+                None,
+                uuid::Uuid::new_v4().to_string(),
+            )
+            .await
+            .unwrap();
+        let bytes = client
+            .get(&prepared.url)
+            .header("range", "bytes=0-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bytes.status(), 206);
+        let bytes = bytes.bytes().await.unwrap();
+        assert_eq!(bytes.len(), 2 * 1024 * 1024 + 16);
+        assert!(bytes.iter().all(|&byte| byte == b'a' + version as u8));
+        let subtitle = client
+            .get(prepared.playback["subtitles"][0]["url"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            subtitle.headers()["content-type"],
+            "text/vtt; charset=utf-8"
+        );
+        assert!(subtitle.text().await.unwrap().starts_with("WEBVTT"));
+        manager.sessions.release(&prepared.session_id);
+    }
+    let state = state.lock().unwrap();
+    assert_eq!(
+        state.ranges,
+        [
+            "bytes=0-",
+            "bytes=2097152-2097167",
+            "bytes=2097152-2097167",
+            "bytes=0-"
+        ]
+    );
+    assert_eq!(state.validated["captions.srt"], 2);
+    server.abort();
+}
+
+async fn read_images(manager: &Arc<PluginManager>, base: &str) -> Vec<String> {
+    let images: Vec<_> = ["poster.png", "changing.png", "private.png"]
+        .into_iter()
+        .map(|name| format!("{base}/{name}"))
+        .collect();
+    let assets = dispatch(
+        manager,
+        "assets.prepare".into(),
+        json!({"id":"fixture.disk-cache","assets":images,"cacheArtwork":true}),
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::new();
+    let mut bodies = Vec::new();
+    for url in assets["urls"].as_array().unwrap() {
+        bodies.push(
+            client
+                .get(url.as_str().unwrap())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+        );
+    }
+    manager
+        .sessions
+        .release(assets["sessionId"].as_str().unwrap());
+    bodies
+}
+
+#[tokio::test]
+async fn poster_cache_survives_restart_and_revalidates_changed_content() {
+    let (base, state, server) = upstream().await;
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let manager = open();
+    manager
+        .import_code(PLUGIN.into(), None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        read_images(&manager, &base).await,
+        ["poster 0", "poster 0", "private 0"]
+    );
+    drop(manager);
+    let manager = open();
+    assert_eq!(
+        read_images(&manager, &base).await,
+        ["poster 0", "poster 0", "private 0"]
+    );
+    state.lock().unwrap().version = 1;
+    assert_eq!(
+        read_images(&manager, &base).await,
+        ["poster 0", "poster 1", "private 1"]
+    );
+    {
+        let stats = state.lock().unwrap();
+        assert_eq!(stats.hits["poster.png"], 1);
+        assert_eq!(stats.validated["changing.png"], 2);
+        assert_eq!(stats.hits["private.png"], 3);
+    }
+    let clear = dispatch(&manager, "cache.clear".into(), json!({"kind":"images"}))
+        .await
+        .unwrap();
+    assert_eq!(clear["images"]["usedBytes"], 0);
+    assert_eq!(read_images(&manager, &base).await[0], "poster 1");
+    server.abort();
+}
+
+#[tokio::test]
+async fn plugin_update_check_uses_cached_bytes_after_304() {
+    let (base, state, server) = upstream().await;
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let params = || json!({"kind":"auto","locations":[format!("{base}/plugin.js")],"requestId":uuid::Uuid::new_v4().to_string()});
+    let first = dispatch(&open(), "distribution.preview".into(), params())
+        .await
+        .unwrap();
+    assert_eq!(first["items"][0]["version"], "1.0.0");
+    let cache_file = std::fs::read_dir(dir.path().join(".cache/plugins"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let saved = std::fs::read(cache_file.path()).unwrap();
+    let delimiter = saved.iter().position(|byte| *byte == b'\n').unwrap();
+    assert!(saved[delimiter + 1..].starts_with(&[0x1f, 0x8b]));
+    let second = dispatch(&open(), "distribution.preview".into(), params())
+        .await
+        .unwrap();
+    assert_eq!(second["items"][0]["version"], "1.0.0");
+    state.lock().unwrap().version = 1;
+    let changed = dispatch(&open(), "distribution.preview".into(), params())
+        .await
+        .unwrap();
+    assert_eq!(changed["items"][0]["version"], "1.0.1");
+    assert_eq!(state.lock().unwrap().validated["plugin.js"], 2);
+    let manager = open();
+    let state = dispatch(&manager, "cache.clear".into(), json!({"kind":"plugins"}))
+        .await
+        .unwrap();
+    assert_eq!(state["plugins"]["usedBytes"], 0);
+    assert!(std::fs::read_dir(dir.path().join(".cache/plugins"))
+        .unwrap()
+        .next()
+        .is_none());
+    server.abort();
+}
+
+#[tokio::test]
+async fn hls_keeps_raw_playlist_validators_separate_from_video_data() {
+    let (base, state, server) = upstream().await;
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    let plugin = PLUGIN.replace("resolvePlayback() { return { streams: [] }; }", &format!(
+        "resolvePlayback({{mediaId}}) {{ return {{streams:[{{url:'{base}/'+mediaId+'.m3u8',format:'hls'}}]}}; }}"
+    ));
+    manager.import_code(plugin, None, false).await.unwrap();
+    let client = reqwest::Client::new();
+    for id in ["vod", "vod", "live", "live"] {
+        let playback = manager
+            .prepare_media(
+                "fixture.disk-cache",
+                json!({"mediaId":id,"episodeId":"one"}),
+                0,
+                None,
+                uuid::Uuid::new_v4().to_string(),
+            )
+            .await
+            .unwrap();
+        let playlist = client
+            .get(&playback.url)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let segment = playlist
+            .lines()
+            .find(|line| line.starts_with("http://"))
+            .unwrap();
+        assert!(segment.contains(&playback.session_id));
+        let bytes = client
+            .get(segment)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(bytes, "segment bytes");
+        manager.sessions.release(&playback.session_id);
+    }
+    let state = state.lock().unwrap();
+    assert_eq!(state.validated["vod.m3u8"], 1);
+    assert_eq!(state.validated["live.m3u8"], 1);
+    assert_eq!(state.hits["chunk.ts"], 1);
+    assert_eq!(state.hits["live.ts"], 2);
+    server.abort();
+}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { registerBackHandler } from "../back";
-import { isTv } from "../environment";
+import { useStore } from "../store";
 import { useHost, type LibraryEntry, type LocalProgress } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
@@ -13,6 +13,7 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, getPos
   getPosition: () => number; beforeSwitch: () => Promise<void>;
   onConfirm: (pluginId: string, mediaId: string, start?: SourceStart) => void; onClose: () => void;
 }) {
+  const { isTv, desktopTvMode } = useStore();
   const host = useHost(), request = usePluginRequests(), searchEpoch = useRef(0), targetEpoch = useRef(0);
   const [hits, setHits] = useState<SourceCandidate[]>([]), [linked, setLinked] = useState<LibraryEntry[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({}), [loading, setLoading] = useState<Record<string, boolean>>({});
@@ -48,7 +49,7 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, getPos
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
-    const unregister = isTv ? registerBackHandler(() => {
+    const unregister = isTv || desktopTvMode ? registerBackHandler(() => {
       if (!commitLock.current) onClose();
       return true;
     }, 30) : undefined;
@@ -63,7 +64,7 @@ export default function SourceSwitcher({ plugin, detail, previousEpisode, getPos
     };
     window.addEventListener("keydown", key, true);
     return () => { unregister?.(); window.removeEventListener("keydown", key, true); previous?.focus(); };
-  }, []);
+  }, [isTv, desktopTvMode]);
   const choose = async (hit: SourceCandidate) => {
     const n = ++targetEpoch.current; setChosen(hit); setTarget(null); setEpisodeKey(""); setUsePosition(false); setError(""); setBusy(true);
     try {

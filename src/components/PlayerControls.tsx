@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { fmtTime } from "../format";
-import { isTv } from "../environment";
 import { registerBackHandler } from "../back";
 import { useSeekInput } from "../useSeekInput";
 import { IPip, IHeart, IHeartF, IList, IMore, ICheck, ICompress, IExpand, ILockF, INext, IPauseF, IPlayF, IVol, IVolMute } from "../icons";
 
 type Props = {
+  isTv: boolean;
   favorite?: boolean; onFavorite?: () => void;
   mobile?: boolean; onEpisodes?: () => void; onMore?: () => void;
   paused: boolean;
@@ -38,6 +38,7 @@ type Props = {
 const clock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 
 export default function PlayerControls({
+  isTv,
   favorite=false, onFavorite, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
   visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = "下一个", onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onTheater, onFullscreen, onNext, onPrevious,
 }: Props) {
@@ -53,7 +54,7 @@ export default function PlayerControls({
     const outside = (e: PointerEvent) => { if (!boxRef.current?.contains(e.target as Node)) setSpeedOpen(false); };
     document.addEventListener("pointerdown", outside);
     return () => { unregister?.(); document.removeEventListener("pointerdown", outside); };
-  }, [speedOpen]);
+  }, [speedOpen, isTv]);
 
   return (
     <div ref={boxRef} className={`desktop-controls ${mobile?"hg-mobile-controls":""} ${fullscreen ? "is-fullscreen" : ""} ${visible ? "" : "is-hidden"}`}

@@ -111,7 +111,7 @@ async fn connection_pool_and_session_warmup_reuse_real_bytes() {
         r#"
 export const meta={{id:'fixture.performance',name:'Performance',version:'1.0.0',protocol:1,allowInsecureHttp:true}};
 export default hg=>({{
-search:{{async search(){{await hg.http.fetch({{url:'{base}/api',credentials:'omit'}});return {{items:[]}};}}}},
+search:{{async search(){{await hg.http.fetch({{url:'{base}/api',credentials:'omit',cache:{{ttlSec:0}}}});return {{items:[]}};}}}},
 media:{{getDetail({{id}}){{return {{id,title:'Fixture',playlists:[{{id:'main',episodes:[{{id:'one',index:1}}]}}]}};}},
 resolvePlayback({{mediaId}}){{return {{streams:[{{url:'{base}/'+(mediaId==='hls'?'root.m3u8':mediaId+'.mp4'),format:mediaId==='hls'?'hls':'progressive'}}]}};}}}}
 }});

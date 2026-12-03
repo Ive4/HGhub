@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>手机遥控 · 自由爱TV</title>
+  <link rel="stylesheet" href="/remote.css">
+  <script type="module" src="/remote.js"></script>
+</head>
+<body>
+  <main data-remote-surface>
+    <header><h1>手机遥控</h1><button id="disconnect" type="button" hidden>断开</button></header>
+    <p id="status" role="status">正在连接电视…</p>
+    <form id="connect" hidden>
+      <button type="submit" class="primary">连接电视</button>
+    </form>
+    <form id="takeover" hidden role="alertdialog" aria-labelledby="takeover-title" aria-describedby="takeover-help">
+      <h2 id="takeover-title">电视已有客户端连接</h2>
+      <p id="takeover-help">要断开目前的客户端，并连接这台电视吗？</p>
+      <div class="row">
+        <button type="button" id="cancel-takeover">取消</button>
+        <button type="submit" class="primary">断开并连接</button>
+      </div>
+    </form>
+    <section id="controls" hidden>
+      <div class="remote-navigation" role="group" aria-label="手动遥控">
+        <div class="dpad">
+          <button type="button" data-move="up" aria-label="上"></button>
+          <button type="button" data-move="left" aria-label="左"></button>
+          <button type="button" data-action="confirm" class="primary">确认</button>
+          <button type="button" data-move="right" aria-label="右"></button>
+          <button type="button" data-move="down" aria-label="下"></button>
+        </div>
+        <div class="remote-keys">
+          <button type="button" data-action="back">返回</button>
+          <button type="button" id="voice" hidden>语音</button>
+          <button type="button" id="search-toggle" aria-expanded="false" aria-controls="search" hidden>搜索</button>
+        </div>
+      </div>
+      <form id="search">
+        <div class="row">
+          <input id="query" type="search" maxlength="240" required aria-label="在电视上搜索" placeholder="输入片名" enterkeyhint="search">
+          <button type="submit" class="primary">搜索</button>
+        </div>
+      </form>
+      <div class="remote-tools">
+        <details>
+          <summary class="disclosure">给电视填字</summary>
+          <form id="fill">
+            <label for="text">文字</label>
+            <p id="target">请先在电视上选中要填写的输入框。</p>
+            <textarea id="text" rows="3" maxlength="8192" placeholder="输入或粘贴文字" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="target"></textarea>
+            <p id="public-note">网页采用局域网 HTTP，请只输入公开内容。</p>
+            <label class="public"><input id="public" type="checkbox">此内容可公开分享</label>
+            <div class="row">
+              <button id="bind" type="button" hidden>改填当前字段</button>
+              <button id="send-text" type="submit" class="primary" disabled>发送到电视</button>
+            </div>
+          </form>
+        </details>
+      </div>
+      <p id="feedback" role="status"></p>
+    </section>
+    <div id="retained-draft" hidden>
+      <label for="retained-text">填字草稿</label>
+      <textarea id="retained-text" rows="4" readonly></textarea>
+    </div>
+  </main>
+</body>
+</html>

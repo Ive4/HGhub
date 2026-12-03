@@ -10,6 +10,9 @@ test-results/
 src-tauri/target/
 src-tauri/crates/*/target/
 src-tauri/gen/
+src-tauri/remote-ios/.tauri/
+src-tauri/remote-ios/platform/.build/
+src-tauri/remote-ios/platform/Sources/RemoteAsr/vendor/
 *.local
 
 # 编辑器 / 系统

@@ -98,17 +98,14 @@ interface HttpResponse<T> {
 
 ### 2.4 缓存
 
-`cache` 让宿主代为缓存响应，减少对上游的重复请求。
+宿主默认缓存符合条件的匿名 `GET`，插件不填 `cache` 时有效期上限为 60 秒。用 `cache.ttlSec` 调整上限，最多 86400 秒，设为 0 时直接发请求。
 
-- 只对方法为 `GET`、未带 `Authorization` 头、且未使用 Cookie 的请求生效；不满足时静默忽略。
-- 缓存键包含插件、入口请求地址（含查询串）及全部有效请求头，并按 `Vary` 区分响应；
-  `Vary: *`、`Cache-Control: no-store` 或设置 Cookie 的响应不缓存。重定向后的目标受每跳网络规则约束，
-  不得只以最终地址合并入口语义不同的请求。
-- 只缓存 2xx；`ttlSec` 上限 86400。
-- `staleIfErrorSec`：新请求因 `NETWORK`、`TIMEOUT` 或 5xx 失败时，可返回过期不超过该时长的旧响应
-  （上限 7 天），此时 `fromCache` 为 `true`。
-- HTTP 缓存使用独立的可淘汰配额，不占 `hg.storage` 的 5 MiB；媒体缓存也独立管理。
-  缓存不足只影响命中率，不得淘汰持久化数据或导致存储写入失败；用户“清除缓存”不清除存储与登录态。
+- 当前请求及响应须避开 `Authorization`、Cookie、已登录会话及 `Set-Cookie`。默认只接收常规请求头，显式设置 `cache` 后可使用其他非凭据头。调用方自己设置条件头或使用 Range 时，宿主按原请求处理。
+- 缓存按插件、入口 URL（含查询串）、有效请求头和请求选项隔离，只接纳直接返回的 `200`。重定向仍受每跳网络规则约束。`Vary: *`、`Vary: Cache-Control`、`Cache-Control: private` 和 `no-store` 的响应不复用。
+- 宿主按 `Cache-Control` 或 `Expires` 计算有效期，并受 `ttlSec` 限制。到期或遇到 `no-cache` 时，用 `ETag` 或 `Last-Modified` 向源站验证。自动验证收到 `304` 时返回缓存正文和原成功状态，`fromCache` 为 `true`。
+- 播放地址解析与线路主动刷新需要验证上游响应。登录、表单提交、互动、进度回报和资源变换路径直接发请求。
+- `staleIfErrorSec` 允许在 `NETWORK`、`TIMEOUT` 或 5xx 时返回过期不超过该时长的旧响应，上限 7 天。需要重新验证的响应及主动验证请求不使用此规则。
+- HTTP 响应缓存使用独立的内存额度，只在额度不足时淘汰条目，不占用 `hg.storage` 的 5 MiB。
 
 ### 2.5 重试
 

@@ -34,7 +34,7 @@
 
 共享刷新专项：`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport shared_refresh` 检查同版本并发只解析一次、单个与全部等待者取消、释放会话、失败保留旧映射及重试、旧 HLS 子资源失效和新版本寻址。`node scripts/test-playback-state.mjs` 检查同一会话换版本会重载视频并恢复当前秒数，旧播放请求不能覆盖新状态；`node scripts/test-next-episode.mjs` 检查连播准备的复用与取消。均不替代设备上的播放连续性验收。
 
-外部流专项包含在 `tests/playback_selection.rs`：六种允许协议、正常/预加载/刷新均只返回确认信息、不创建活跃媒体会话、不泄露头和 Cookie；拒绝脚本/文件/data 地址及 URL 内账号密码，插件不能伪造宿主确认目标。设备另验确认、取消、处理程序缺失、外部打开后返回应用；编译或宿主测试不等于系统启动验收。
+外部流专项包含在 `tests/playback_selection.rs`：正常播放、预加载、刷新及解析器返回的外部流被过滤，全部为外部流时返回 `UNSUPPORTED` 且不创建活跃媒体会话；混合流保留可播放候选。协议仍校验外部地址与提示字段，外部打开能力待后续实现及设备验收。
 
 字幕专项：`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --lib media::subtitles` 检查 SRT 时间轴、UTF-8、UTF-16 BOM、GBK charset 与非法输入；`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test transport srt_tracks` 检查真实 QuickJS 到媒体代理的格式声明、轨道元信息、转换后的 Range/HEAD、坏轨不影响视频及会话释放。设备上另需验证默认字幕、多轨切换、关闭字幕与视频继续播放；专项测试不代表设备验收。
 

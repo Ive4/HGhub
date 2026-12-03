@@ -1,11 +1,12 @@
 [package]
 name = "huangguo-client"
-version = "0.0.6"
+version = "0.1.0"
 description = "HGhub · 插件视频播放器"
 authors = ["HGhub"]
 license = "PolyForm-Noncommercial-1.0.0"
 edition = "2021"
 rust-version = "1.90"
+links = "huangguo-client"
 
 [lib]
 name = "huangguo_client_lib"
@@ -17,6 +18,7 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+tauri-plugin = { version = "2", features = ["build"] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -27,21 +29,43 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 time = { version = "0.3", features = ["formatting"] }
 hghub-hpp = { path = "crates/hpp" }
+hghub-remote-core = { path = "crates/remote-core" }
 
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "net", "time"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+subtle = "2.6"
+url = "2"
+axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "json"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+base64 = "0.22"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+hyper = { version = "1", features = ["http1", "client", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+http-body-util = "0.1"
+tempfile = "3"
+keyring-core = "1.1"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "android"))'.dependencies]
 futures-util = "0.3"
 tokio-util = "0.7"
 
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+mdns-sd = "0.21"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "=2.5.5"
+
 [target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1.1", default-features = false }
 wry = "0.57"
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_System_SystemServices"] }
-tempfile = "3"
-
-[target.'cfg(target_os = "android")'.dependencies]
-uuid = { version = "1", features = ["v4"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_System_SystemServices", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 [patch.crates-io]
 rquickjs-sys = { path = "vendor/rquickjs-sys" }
@@ -49,6 +73,7 @@ rquickjs-sys = { path = "vendor/rquickjs-sys" }
 # macOS 红绿灯垂直居中需要读取 AppKit 按钮尺寸（见 src/macos_titlebar.rs）。
 # 三者均已是 tao/wry 的间接依赖，版本与 Cargo.lock 一致；只开启用到的 feature。
 [target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std",
@@ -60,6 +85,15 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSWindow",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-native-keyring-store = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
 
 # Avoid invalid incremental object references on filesystems without hard links.
 [profile.dev]

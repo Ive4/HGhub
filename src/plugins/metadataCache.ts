@@ -1,10 +1,15 @@
 import { pluginCommand, type InstalledPlugin } from './client';
 
 // Only provider metadata is cached. Playback URLs and sessions are always resolved live.
-const TTL = 5 * 60_000, LIMIT = 128;
-const methods = new Set(['media.getDetail', 'media.listEpisodes', 'catalog.getCategories', 'catalog.getFilters', 'catalog.list', 'home.getSections', 'home.listSection']);
+const LIMIT = 128;
+const methods = new Set(['media.getDetail', 'media.listEpisodes', 'catalog.getCategories', 'catalog.getFilters', 'catalog.list', 'home.getSections', 'home.listSection', 'feed.list']);
+const lifetime = (method: string) => method === 'search.suggest' ? 30_000
+  : method.startsWith('search.') || method.startsWith('media.') || method.startsWith('home.') || method === 'feed.list' ? 60_000
+  : 5 * 60_000;
 type Entry = { expires: number; value?: unknown; pending?: Promise<unknown>; requestId?: string };
 const entries = new Map<string, Entry>();
+let generation = 0;
+export const metadataCacheGeneration = () => generation;
 function key(plugin: InstalledPlugin, method: string, args: Record<string, unknown>) {
   return JSON.stringify([plugin.meta.id, plugin.revision, plugin.endpoint?.url, method, args]);
 }
@@ -16,18 +21,31 @@ function trim() {
   }
 }
 export function clearMetadataCache() {
+  generation++;
   for (const entry of entries.values()) if (entry.requestId) void pluginCommand('cancel', { requestId: entry.requestId }).catch(() => {});
   entries.clear();
 }
+const clearEvent = 'hpp.cache.content.cleared';
+window.addEventListener('storage', event => { if (event.key === clearEvent) clearMetadataCache(); });
+export function notifyContentCacheCleared() {
+  clearMetadataCache();
+  localStorage.setItem(clearEvent, crypto.randomUUID());
+}
+export async function contentSnapshot<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>): Promise<T | null> {
+  return pluginCommand<T | null>('content.snapshot', { id: plugin.meta.id, method, args });
+}
 export function peekMetadata<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>): T | undefined {
   const id = key(plugin, method, args), entry = entries.get(id);
-  if (!entry || entry.expires <= Date.now()) { entries.delete(id); return undefined; }
+  if (!entry || entry.expires <= Date.now()) return undefined;
   entries.delete(id); entries.set(id, entry);
   return entry.value as T | undefined;
 }
-export function storeMetadata(plugin: InstalledPlugin, method: string, args: Record<string, unknown>, value: unknown) {
+export function storeMetadata(plugin: InstalledPlugin, method: string, args: Record<string, unknown>, value: unknown, keepAge = false) {
   const id = key(plugin, method, args);
-  entries.delete(id); entries.set(id, { value, expires: Date.now() + TTL }); trim();
+  const previous = entries.get(id);
+  if (keepAge && (!previous || previous.pending)) return;
+  const expires = keepAge && previous ? previous.expires : Date.now() + lifetime(method);
+  entries.delete(id); entries.set(id, { value, expires }); trim();
 }
 export async function readMetadata<T>(plugin: InstalledPlugin, method: string, args: Record<string, unknown>, refresh = false, notifyAuth = true): Promise<T> {
   if (!methods.has(method)) throw new Error('This method cannot be cached: ' + method);
@@ -38,12 +56,16 @@ export async function readMetadata<T>(plugin: InstalledPlugin, method: string, a
     const pending = entries.get(id)?.pending;
     if (pending) return pending as Promise<T>;
   }
-  const entry: Entry = { expires: Date.now() + TTL, requestId: crypto.randomUUID() };
+  const previous = entries.get(id);
+  const entry: Entry = { value: previous?.value, expires: previous?.expires ?? 0, requestId: crypto.randomUUID() };
   // A shared read survives route changes; its result may only update a live consumer.
-  entry.pending = pluginCommand<T>('call', { id: plugin.meta.id, method, args, requestId: entry.requestId }, { notifyAuth }).then(value => {
-    if (entries.get(id) === entry) { entry.value = value; entry.expires = Date.now() + TTL; delete entry.pending; delete entry.requestId; }
+  entry.pending = pluginCommand<T>('call', { id: plugin.meta.id, method, args, requestId: entry.requestId, saveSnapshot: true, refreshHttp: refresh }, { notifyAuth }).then(value => {
+    if (entries.get(id) === entry) { entry.value = value; entry.expires = Date.now() + lifetime(method); delete entry.pending; delete entry.requestId; }
     return value;
-  }, error => { if (entries.get(id) === entry) entries.delete(id); throw error; });
+  }, error => {
+    if (entries.get(id) === entry) { delete entry.pending; delete entry.requestId; }
+    throw error;
+  });
   entries.set(id, entry); trim();
   return entry.pending as Promise<T>;
 }

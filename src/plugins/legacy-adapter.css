@@ -7,15 +7,15 @@
 .legacy-panel-heading nav{display:flex;gap:8px;flex:1}
 .legacy-panel-heading button{font-size:12px;padding:7px 4px;background:none}
 .legacy-panel-heading button[aria-pressed=true]{color:var(--p-primary);font-weight:700}
-.legacy-panel-heading>button{width:28px;height:28px;border-radius:50%;background:var(--p-s3);display:grid;place-items:center}
+.legacy-panel-heading>button{width:28px;height:28px;border-radius:50%;background:var(--hg-quiet-button-glass);display:grid;place-items:center}
 .legacy-panel-body{flex:1;min-height:0;overflow:auto;padding:16px;color:var(--p-on);font-size:12px}
 .legacy-panel-body p{line-height:1.7;white-space:pre-wrap}
 .legacy-panel-body h3{font-size:12px;color:var(--p-mut);margin:18px 0 10px}
-.legacy-panel-body button{cursor:pointer;border-radius:4px;padding:7px 10px;background:var(--p-s3);font-size:12px}
+.legacy-panel-body button{cursor:pointer;border-radius:4px;padding:7px 10px;background:var(--hg-quiet-button-glass);font-size:12px}
 .legacy-panel-body button:disabled{opacity:.4}
 .legacy-panel-body .hpp-episodes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0}
 .legacy-panel-body .hpp-episodes button{min-height:40px;padding:6px 3px}
-.legacy-panel-body button.selected{background:var(--p-primary);color:var(--p-on-primary)}
+.legacy-panel-body button.selected{background:var(--hg-button-glass);color:var(--p-on);box-shadow:var(--hg-button-rim)}
 .legacy-panel-body .hpp-playlists{display:flex;flex-wrap:wrap;gap:6px}
 .legacy-panel-body select{max-width:100%;background:var(--p-s3);padding:8px;color:var(--p-on);border-radius:5px}
 .legacy-panel-body .hpp-playback-options,.legacy-panel-body .hpp-playback-options>div{display:flex;flex-direction:column;gap:12px;align-items:stretch}
@@ -46,13 +46,12 @@
 .hpp-page .hpp-header h1{font-size:24px;letter-spacing:0}
 .hpp-preview-strip:has(.legacy-row-card){scrollbar-width:none}
 .legacy-search-page .legacy-search-form{border:0;border-radius:var(--r-ctl);gap:8px;padding:0 14px;background:var(--p-s3)}
-.legacy-search-page .legacy-search-form:focus-within{background:var(--p-s4)}
 .legacy-search-form input{padding:0;height:100%;box-shadow:none}
 .legacy-search-page button{cursor:pointer}
-.legacy-search-page button:focus-visible{outline:2px solid var(--p-primary);outline-offset:2px}
+.legacy-search-page button:focus-visible{outline:2px solid var(--hg-focus);outline-offset:2px}
 .legacy-search-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
 .legacy-search-grid .legacy-search-poster{border:0;min-width:0;border-radius:var(--r-sm)}
-.legacy-search-options{background:var(--p-s2);border-radius:var(--r-md);padding:14px;margin-bottom:12px;color:var(--p-on)}
+.legacy-search-options{padding:14px;margin-bottom:12px}
 .legacy-search-options .hpp-scope{margin:0 0 12px;flex-wrap:wrap}
 .legacy-search-options select{background:var(--p-s3);padding:6px;border-radius:var(--r-ctl);max-width:100%}
 .legacy-search-page .hpp-more{padding:16px 0;font-size:12px}
@@ -72,8 +71,8 @@
 .browse-filters:empty{display:none}
 .browse-filters fieldset{min-width:0;gap:6px}
 .browse-filters legend{float:none;margin-bottom:6px;font-size:13px;font-weight:600;opacity:1}
-.browse-filters label,.browse-filters button{position:relative;padding:7px 12px;min-height:34px;border-radius:var(--r-ctl);background:var(--p-s2);cursor:pointer;font-size:13px}
+.browse-filters label,.browse-filters button{position:relative;padding:7px 12px;min-height:34px;border-radius:var(--r-ctl);background:var(--hg-quiet-button-glass);box-shadow:var(--hg-quiet-button-rim);cursor:pointer;font-size:13px}
 .browse-filters label input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .browse-filters label.is-checked,.browse-filters label:has(:checked),.browse-filters button[aria-pressed=true]{background:var(--p-tint);color:var(--p-primary);box-shadow:inset 0 0 0 1px currentColor}
-.browse-filters label:has(:focus-visible){outline:2px solid var(--p-primary);outline-offset:2px}
+.browse-filters label:has(:focus-visible){outline:2px solid var(--hg-focus);outline-offset:2px}
 .legacy-search-grid{align-items:start;gap:12px 10px;grid-template-columns:repeat(auto-fill,minmax(min(140px,100%),1fr))}

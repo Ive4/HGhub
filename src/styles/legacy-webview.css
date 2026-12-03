@@ -61,7 +61,6 @@ body { margin: 0; }
   html.theme-light .hpp-page { --surface-border: rgba(0, 0, 0, .08); }
   .hg-detail-sheet { border-color: rgba(255, 255, 255, .08); }
   html.theme-light .hg-detail-sheet { border-color: rgba(0, 0, 0, .08); }
-  .hg-episode-picker .hpp-episodes button.selected,
   .hg-watch-window-actions button[aria-pressed=true] { background: var(--p-tint); }
   .bg-black\/45 { background-color: rgba(0, 0, 0, .45); }
   .bg-black\/65 { background-color: rgba(0, 0, 0, .65); }

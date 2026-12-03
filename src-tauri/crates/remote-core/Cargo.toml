@@ -1,0 +1,29 @@
+[package]
+name = "hghub-remote-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "../../src/remote_core.rs"
+
+[dependencies]
+axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "json"] }
+base64 = "0.22"
+bzip2 = "0.6"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "client", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2.6"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["sync", "net", "time", "rt", "macros", "fs", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }

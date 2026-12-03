@@ -1,5 +1,6 @@
 //! Loopback transport. Every resource retains its provider and request environment.
 use crate::{
+    disk_cache::Kind as CacheKind,
     network::{self, Network},
     store::now,
     wire::Transfer,
@@ -32,6 +33,8 @@ static MEDIA_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
 static IMAGE_TRANSFERS: once_cell::sync::Lazy<Arc<tokio::sync::Semaphore>> =
     once_cell::sync::Lazy::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
 mod preload;
+mod disk;
+mod playlists;
 mod probe;
 mod refresh;
 mod subtitles;
@@ -44,6 +47,7 @@ pub struct MediaSessions {
     foreground: Arc<AtomicUsize>,
     refreshing: Mutex<HashMap<String, tokio::sync::watch::Sender<Option<Result<PreparedMedia>>>>>,
     refresh_waiters: Mutex<HashMap<String, CancellationToken>>,
+    playlists: playlists::Cache,
 }
 struct Foreground(Arc<AtomicUsize>);
 impl Drop for Foreground {
@@ -71,6 +75,8 @@ struct Resource {
     subtitle_format: Option<String>,
     transforms: Value,
     credential_origin: String,
+    disk_cache: Option<CacheKind>,
+    public_lineage: bool,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,6 +117,14 @@ fn stream_choices(playback: &Value) -> Value {
         })
         .collect::<Vec<_>>())
 }
+fn filter_external_streams(playback: &mut Value) -> Result<()> {
+    let streams = playback["streams"].as_array_mut().unwrap();
+    streams.retain(|stream| stream["kind"] != "external");
+    if streams.is_empty() {
+        return Err(PluginError::new("UNSUPPORTED", "暂不支持外部播放流"));
+    }
+    Ok(())
+}
 impl MediaSessions {
     pub fn has_playback(&self) -> bool {
         self.sessions
@@ -148,6 +162,12 @@ impl MediaSessions {
         if let Some(s) = self.sessions.lock().unwrap().remove(id) {
             s.cancel.cancel();
         }
+    }
+    pub(crate) fn remove_provider_cache(&self, id: &str) {
+        self.playlists.remove_provider(id);
+    }
+    pub(crate) fn playlist_cache_bytes(&self, clear: bool) -> usize {
+        self.playlists.bytes(clear)
     }
     pub async fn start(manager: &Arc<PluginManager>) -> Result<String> {
         let weak = Arc::downgrade(manager);
@@ -262,6 +282,8 @@ fn resource(provider: &str, stream: &Value, headers: Value, kind: &str) -> Resul
         kind: kind.into(),
         subtitle_format: (kind == "subtitle").then(|| stream["format"].as_str().unwrap().into()),
         transforms: stream["transforms"].clone(),
+        disk_cache: None,
+        public_lineage: true,
     })
 }
 fn matches(pattern: &str, value: &str) -> bool {
@@ -291,6 +313,15 @@ impl PluginManager {
         plugin_id: &str,
         assets: Vec<Value>,
     ) -> Result<Value> {
+        self.prepare_asset_batch(plugin_id, assets, false).await
+    }
+
+    pub(crate) async fn prepare_asset_batch(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        assets: Vec<Value>,
+        cache_artwork: bool,
+    ) -> Result<Value> {
         if assets.len() > 200 {
             return Err(PluginError::invalid("图片批次过大"));
         }
@@ -317,12 +348,16 @@ impl PluginManager {
                     asset
                 };
                 asset["transforms"] = json!({"image":asset["transform"]});
-                let index = session.register(resource(
+                let mut image = resource(
                     plugin_id,
                     &asset,
                     effective_headers(meta, &asset["headers"])?,
                     "image",
-                )?)?;
+                )?;
+                if cache_artwork && image.transforms["image"].is_null() {
+                    image.disk_cache = Some(CacheKind::Images);
+                }
+                let index = session.register(image)?;
                 urls.push(format!("{base}/hpp/{id}/{index}"));
             }
             let mut all = self.sessions.sessions.lock().unwrap();
@@ -454,6 +489,7 @@ impl PluginManager {
                 false,
             )?;
         }
+        filter_external_streams(&mut playback)?;
         let mut selected = playback["streams"]
             .get(selection.stream_index)
             .cloned()
@@ -553,13 +589,14 @@ impl PluginManager {
             if let Some(server) = &resolver_server_id.as_ref().filter(|s| !s.is_empty()) {
                 resolver_params["serverId"] = json!(server);
             }
-            let resolved = self
+            let mut resolved = self
                 .call(&provider, "resolver.resolve", resolver_params, request_id)
                 .await
                 .map_err(|mut e| {
                     e.playback_choices = Some(choices.clone());
                     e
                 })?;
+            filter_external_streams(&mut resolved)?;
             selected = resolved["streams"]
                 .get(selection.resolver_stream_index)
                 .cloned()
@@ -590,12 +627,6 @@ impl PluginManager {
             .flatten()
             .min());
             playback["streams"] = resolved["streams"].clone();
-        }
-        if selected["kind"] == "external" {
-            choices["external"] = json!({"url":selected["url"],"app":selected["external"]["app"],"mime":selected["external"]["mime"],"expiresAt":playback["expiresAt"]});
-            let mut e = PluginError::new("INTERACTION_REQUIRED", "该流需要在外部应用中打开");
-            e.playback_choices = Some(choices);
-            return Err(e);
         }
         let format = selected["format"].as_str().unwrap_or("").to_string();
         if !matches!(format.as_str(), "hls" | "progressive") {
@@ -638,12 +669,16 @@ impl PluginManager {
             expires_at: playback["expiresAt"].as_u64(),
             cache: Default::default(),
         });
-        let root = session.register(resource(
+        let mut primary = resource(
             &provider,
             &selected,
             effective_headers(&self.meta(&provider).await?, &selected["headers"])?,
             if format == "hls" { "playlist" } else { "media" },
-        )?)?;
+        )?;
+        if format == "progressive" && method == "media.resolvePlayback" && session.expires_at.is_none() && selected["live"] != true {
+            primary.disk_cache = Some(CacheKind::Video);
+        }
+        let root = session.register(primary)?;
         let id = replacement
             .as_ref()
             .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(id, _)| id.clone());
@@ -662,12 +697,14 @@ impl PluginManager {
             if track["format"] == "ass" {
                 continue;
             }
-            let index = session.register(resource(
+            let mut subtitle = resource(
                 &owner,
                 &track,
                 effective_headers(&self.meta(&owner).await?, &track["headers"])?,
                 "subtitle",
-            )?)?;
+            )?;
+            if session.expires_at.is_none() { subtitle.disk_cache = Some(CacheKind::Video); }
+            let index = session.register(subtitle)?;
             track["url"] = json!(format!("{base}/hpp/{id}/{index}?v={}", session.version));
             if track["format"] == "srt" {
                 track["format"] = json!("vtt");
@@ -840,6 +877,23 @@ async fn proxy(
     if let Some(response) = preload::cached(manager, session, id, &r, &method, &incoming).await? {
         return Ok(response);
     }
+    if method == Method::GET && r.kind == "playlist" && session.expires_at.is_none()
+        && r.public_lineage && r.transforms.as_object().is_none_or(|transforms| transforms.is_empty())
+    {
+        if let Some(response) = playlists::proxy(manager, session, id, &r, &incoming).await? {
+            return Ok(response);
+        }
+    }
+    if let Some(kind) = r.disk_cache.filter(|_| method == Method::GET && !incoming.contains_key("if-range")) {
+        let response = if r.kind == "media" {
+            disk::progressive(manager, session, id, &r, &incoming).await?
+        } else if !incoming.contains_key("range") {
+            disk::proxy(manager, session, &r, kind).await?
+        } else { None };
+        if let Some(response) = response {
+            return Ok(response);
+        }
+    }
     proxy_upstream(manager, session, id, r, method, incoming, MAX_RESOURCE).await
 }
 async fn proxy_upstream(
@@ -919,17 +973,7 @@ async fn proxy_upstream(
         return Ok(response.body(body).unwrap());
     }
     let mut upstream = upstream;
-    let mut data = vec![];
-    loop {
-        let chunk = tokio::select! {_=session.cancel.cancelled()=>return Err(PluginError::cancelled()),v=tokio::time::timeout(Duration::from_secs(20),upstream.chunk())=>v.map_err(|_|PluginError::timeout())?.map_err(|_|PluginError::new("NETWORK","媒体读取失败"))?};
-        let Some(chunk) = chunk else {
-            break;
-        };
-        if data.len() + chunk.len() > buffer_limit {
-            return Err(PluginError::invalid("媒体资源超过缓冲预算"));
-        }
-        data.extend_from_slice(&chunk);
-    }
+    let mut data = read_upstream(&mut upstream, &session.cancel, buffer_limit).await?;
     let mut content_type = upstream_headers
         .get("content-type")
         .and_then(|v| v.to_str().ok())
@@ -980,33 +1024,8 @@ async fn proxy_upstream(
         }
     }
     if r.kind == "playlist" {
-        let text = std::str::from_utf8(&data)
-            .map_err(|_| PluginError::new("UPSTREAM_CHANGED", "HLS 清单不是 UTF-8"))?;
-        if !text.trim_start_matches('\u{feff}').starts_with("#EXTM3U") {
-            return Err(PluginError::new("UPSTREAM_CHANGED", "响应不是 HLS 清单"));
-        }
-        if r.transforms.as_object().is_some_and(|t| !t.is_empty())
-            && (text.contains("#EXT-X-BYTERANGE") || text.contains("BYTERANGE="))
-        {
-            return Err(PluginError::new(
-                "UNSUPPORTED",
-                "当前版本尚不支持带字节变换的 HLS BYTERANGE",
-            ));
-        }
-        let base = manager.sessions.base.get().unwrap();
-        data = rewrite_hls(text, |raw, kind| {
-            let url = final_url
-                .join(raw)
-                .map_err(|_| PluginError::invalid("HLS 子资源 URL 无效"))?;
-            network.target(url.as_str())?;
-            let index = session.register(Resource {
-                url: url.to_string(),
-                kind: kind.into(),
-                ..r.clone()
-            })?;
-            Ok(format!("{base}/hpp/{id}/{index}?v={}", session.version))
-        })?
-        .into_bytes();
+        let text = playlists::parse(&data)?;
+        data = playlists::rewrite(manager, session, id, &r, text, &final_url, false)?;
         content_type = "application/vnd.apple.mpegurl".into();
     }
     if r.subtitle_format.as_deref() == Some("srt") {
@@ -1014,6 +1033,24 @@ async fn proxy_upstream(
         content_type = "text/vtt; charset=utf-8".into();
     }
     bounded_response(data, &content_type, method, &incoming)
+}
+async fn read_upstream(
+    upstream: &mut reqwest::Response,
+    cancel: &CancellationToken,
+    buffer_limit: usize,
+) -> Result<Vec<u8>> {
+    let mut data = vec![];
+    loop {
+        let chunk = tokio::select! {_=cancel.cancelled()=>return Err(PluginError::cancelled()),v=tokio::time::timeout(Duration::from_secs(20),upstream.chunk())=>v.map_err(|_|PluginError::timeout())?.map_err(|_|PluginError::new("NETWORK","媒体读取失败"))?};
+        let Some(chunk) = chunk else {
+            break;
+        };
+        if data.len() + chunk.len() > buffer_limit {
+            return Err(PluginError::invalid("媒体资源超过缓冲预算"));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
 }
 fn bounded_response(
     data: Vec<u8>,

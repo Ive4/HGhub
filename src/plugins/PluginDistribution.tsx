@@ -6,6 +6,7 @@ import { usePluginRequests } from "./usePluginRequests";
 import { useHost } from "./HostContext";
 import { platform } from "../environment";
 import type { ImportKind, Subscription } from "./updateClient";
+import { IChevronDown, IFileText, ILink, IList, IRefresh } from "../icons";
 
 interface ImportItem {
   key: string; id: string; name: string; description: string; version: string; source: string;
@@ -86,7 +87,7 @@ export default function PluginDistribution({ plugins, reload }: { plugins: Insta
   const previewKinds = importKinds.filter(option => preview?.items.some(item => item.kind === option.kind));
   const canPickDirectory = platform === "android" && kind !== "tvbox";
   return <div className="plugin-distribution-grid">
-    <section className="hpp-import"><h2>读取来源</h2>
+    <section className="hpp-import"><h2><ILink size={18}/>读取来源</h2>
       <label className="hpp-read-kind">来源类型
         <select className="settings-select" value={kind} disabled={busy} onChange={event => {
           const next = importKinds.find(option => option.kind === event.target.value);
@@ -97,12 +98,13 @@ export default function PluginDistribution({ plugins, reload }: { plugins: Insta
         e.preventDefault();
         if (location.trim() && !busy) void run(() => read({ locations: [location.trim()] }));
       }}>
-        <input aria-label="来源地址" placeholder="输入网址、本地路径或分享链接" value={location} onChange={e => setLocation(e.target.value)} />
+        <input aria-label="来源地址" placeholder="输入网址、本地路径或分享链接" value={location} onChange={e => setLocation(e.target.value)}
+          data-tv-fill-blocked={busy || undefined} />
         <button disabled={busy || !location.trim()}>读取</button>
       </form>
       {busy && <button onClick={() => request.cancelAll()}>取消当前操作</button>}
     </section>
-    <section className="plugin-local-import"><h2>本地文件</h2><div className="hpp-distribution-buttons">
+    <section className="plugin-local-import"><h2><IFileText size={18}/>本地文件</h2><div className="hpp-distribution-buttons">
         <button className="primary" disabled={busy} onClick={() => void run(async () => {
           await read({ locations: await invoke<string[]>("pick_plugin_files", { kind: kind === "auto" ? null : kind }) });
         })}>读取文件</button>
@@ -120,7 +122,7 @@ export default function PluginDistribution({ plugins, reload }: { plugins: Insta
         })}>{file.name}</button>)}
         <button disabled={busy} onClick={() => setDirectoryFiles([])}>关闭目录</button>
       </div>}
-      <details><summary>粘贴内容</summary>
+      <details><summary data-tv-remote-confirm>粘贴内容<IChevronDown size={16}/></summary>
         <textarea aria-label="来源内容" placeholder="粘贴插件代码、配置、规则或分享链接" spellCheck={false} value={code} onChange={e => setCode(e.target.value)} />
         <button disabled={busy || !code.trim()} onClick={() => void run(() => read({ content: code.trim() }))}>读取内容</button>
       </details>
@@ -152,12 +154,12 @@ export default function PluginDistribution({ plugins, reload }: { plugins: Insta
     {!!updates.length && <section className="hpp-distribution-results" aria-label="插件更新检查结果"><h3>更新检查</h3>{updates.map((item, i) => <p className={item.status === "failed" ? "hpp-danger" : "hpp-muted"} key={item.id + i}>
       {plugins.find(p => p.meta.id === item.id)?.meta.name || item.id} · {item.error?.message || (item.status === "available" ? "有新版本，可在上方选择安装" : item.status === "noSource" ? "没有更新地址" : "已是最新版本")}
     </p>)}</section>}
-    <section className="hpp-subscriptions" aria-label="插件订阅"><div className="hpp-section-title"><h2>插件订阅</h2><span>{host.updates.subscriptions.length} 个列表</span></div>
+    <section className="hpp-subscriptions" aria-label="插件订阅"><div className="hpp-section-title"><h2><IList size={18}/>插件订阅</h2><span>{host.updates.subscriptions.length} 个列表</span></div>
       {host.updates.subscriptions.length ? host.updates.subscriptions.map(subscription => <div className="hpp-subscription" key={subscription.id}><div><strong>{subscription.name}</strong><small>{subscription.location}</small>{subscription.description && <p>{subscription.description}</p>}</div>
         <button disabled={busy} onClick={() => void run(async () => { setUpdates([]); setReport([]); replacePreview(await request<Preview>("subscriptions.refresh", { id: subscription.id }), true); })}>刷新订阅 · {subscription.name}</button>
         <button disabled={busy} onClick={() => void run(async () => { await request("subscriptions.remove", { id: subscription.id }); await host.refreshUpdates(); })}>取消订阅 · {subscription.name}</button></div>) : <p className="hpp-muted">远程 HGhub 列表、TVBox 配置和 Kazumi 列表均可保存为订阅。</p>}
     </section>
-    <section className="hpp-update-queue" aria-label="插件更新队列"><div className="hpp-section-title"><h2>插件更新</h2>
+    <section className="hpp-update-queue" aria-label="插件更新队列"><div className="hpp-section-title"><h2><IRefresh size={18}/>插件更新</h2>
         <button disabled={busy || !plugins.length} onClick={() => void run(async () => {
           setReport([]); const result = await request<{ preview: Preview; statuses: UpdateStatus[] }>("updates.check", { ids: plugins.map(p => p.meta.id) });
           replacePreview(result.preview.items.length ? result.preview : null); if (!result.preview.items.length) void pluginCommand("distribution.discard", { token: result.preview.token });

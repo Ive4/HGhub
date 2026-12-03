@@ -16,8 +16,9 @@ export function usePagedPlugin<T extends { id: string }>({ plugin, method, args 
     lock.current = true; const n = epoch.current;
     failed.current = cursor; setBusy(true); setError(""); setWarning("");
     try {
-      const result = ['catalog.list', 'home.getSections', 'home.listSection'].includes(method)
-        ? await request.read<Page<T>>(plugin, method, { ...args, cursor, limit }, refresh)
+      const result = ['catalog.list', 'home.getSections', 'home.listSection', 'feed.list'].includes(method)
+        ? await request.read<Page<T>>(plugin, method, { ...args, cursor, limit }, refresh,
+          cursor === undefined ? saved => { if (n === epoch.current && !current.current) setPage({ ...saved, next: null }); } : undefined)
         : await request<Page<T>>("call", { id: plugin.meta.id, method, args: { ...args, cursor, limit } });
       if (n !== epoch.current) return;
       if (cursor === undefined) consumed.current.clear(); else consumed.current.add(cursor);

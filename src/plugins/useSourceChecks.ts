@@ -4,6 +4,8 @@ import { usePluginRequests } from "./usePluginRequests";
 
 export const DEFAULT_SOURCE_CHECK_CONCURRENCY = 8;
 export const MAX_SOURCE_CHECK_CONCURRENCY = 32;
+export const DEFAULT_SOURCE_CHECK_TIMEOUT = 3;
+export const MAX_SOURCE_CHECK_TIMEOUT = 60;
 
 export type SourceCheckScope = { kind: "all" } | { kind: "group"; key: string } | { kind: "plugin"; id: string };
 
@@ -20,7 +22,7 @@ export interface SourceCheckProgress {
 export const canCheckSource = (plugin: InstalledPlugin) => plugin.enabled && plugin.meta.kind !== "resolver";
 export const canScanSource = (plugin: InstalledPlugin) => canCheckSource(plugin) && !plugin.sourceInvalid;
 
-export function useSourceChecks(setPlugins: Dispatch<SetStateAction<InstalledPlugin[]>>, concurrency: number, reload: () => Promise<void>) {
+export function useSourceChecks(setPlugins: Dispatch<SetStateAction<InstalledPlugin[]>>, concurrency: number, timeoutSec: number, reload: () => Promise<void>) {
   const request = usePluginRequests();
   const active = useRef<{ stopped: boolean } | null>(null);
   const [progress, setProgress] = useState<SourceCheckProgress | null>(null);
@@ -45,7 +47,7 @@ export function useSourceChecks(setPlugins: Dispatch<SetStateAction<InstalledPlu
         inFlight.add(id);
         report(true);
         try {
-          const result = await request<{ revision: string; check: SourceCheck }>("source.check", { id, query });
+          const result = await request<{ revision: string; check: SourceCheck }>("source.check", { id, query, timeoutSec });
           if (!operation.stopped) setPlugins(old => old.map(p => p.meta.id === id && p.revision === result.revision
             ? { ...p, sourceCheck: result.check } : p));
         } catch (failure) {
@@ -62,7 +64,7 @@ export function useSourceChecks(setPlugins: Dispatch<SetStateAction<InstalledPlu
     await reload();
     active.current = null;
     report(false);
-  }, [concurrency, reload, request, setPlugins]);
+  }, [concurrency, timeoutSec, reload, request, setPlugins]);
 
   const stop = useCallback(() => {
     if (!active.current || active.current.stopped) return;

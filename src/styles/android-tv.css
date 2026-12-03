@@ -3,13 +3,37 @@
   --tv-y: clamp(20px, 5vh, 54px);
   --tv-control: clamp(40px, 5.2vh, 58px);
   --tv-label: clamp(15px, 1.46vw, 28px);
-  --tv-focus: #6be8f7;
 }
 
-[data-tv] :is(button, a, input, select, textarea, summary):focus {
-  outline: 3px solid var(--tv-focus) !important;
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) :is(button, a, input, select, textarea, summary, [tabindex="0"]):focus {
+  outline: 3px solid var(--hg-control-focus, var(--tv-focus-color, var(--hg-focus))) !important;
   outline-offset: 3px;
   scroll-margin: 9px;
+}
+
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) :is(.hg-tv-header, .hg-player-ui, .cinema-home) {
+  --tv-focus-color: var(--hg-media-focus);
+}
+
+:is([data-tv], [data-desktop-tv][data-input=keyboard])
+  button:is(.hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover]):focus {
+  outline: none !important;
+}
+
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) button:is(.hpp-media-card, .hpp-library-cover):focus > .hpp-poster,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) button:is(.legacy-search-poster, .legacy-row-card):focus > div:first-child,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) button.cinema-resume:focus > .cinema-thumb,
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) button[data-tv-focus-cover]:focus > img {
+  outline: 3px solid var(--hg-control-focus, var(--hg-media-focus));
+  outline-offset: -3px;
+}
+
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar input:focus {
+  outline: none !important;
+}
+
+:is([data-tv], [data-desktop-tv][data-input=keyboard]) .refined-page .hg-search-bar:focus-within {
+  outline-width: 3px;
 }
 
 [data-tv] input[data-tv-adjusting]:focus {
@@ -18,25 +42,26 @@
 }
 
 .hg-tv-header {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 32;
   display: flex;
   align-items: center;
   gap: clamp(16px, 3vw, 52px);
-  flex-shrink: 0;
   padding: var(--tv-y) var(--tv-x) 12px;
   color: #f6fafc;
-  background: #111820;
+  background: transparent;
+  pointer-events: none;
 }
 
 .hg-tv-header[hidden] { display: none; }
 
-[data-tv]:not([data-shared-canvas]) .hg-tv-header {
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: 32;
-  padding-bottom: 28px;
-  background: linear-gradient(#101820e8, transparent);
-  pointer-events: none;
+[data-tv][data-shared-canvas] .hg-tv-header:not([hidden]) + .hg-app-body {
+  padding-block-start: calc(var(--tv-y) + var(--tv-control) + 12px);
 }
+
+[data-tv][data-shared-canvas] .hg-tv-header { --tv-focus-color: var(--hg-focus); }
+[data-tv][data-shared-canvas] .hg-tv-brand { color: var(--p-on); text-shadow: none; }
 
 .hg-tv-brand,
 .hg-tv-nav {
@@ -45,7 +70,7 @@
   gap: clamp(8px, 1vw, 18px);
 }
 
-.hg-tv-brand { font-size: clamp(20px, 2vw, 38px); font-weight: 700; }
+.hg-tv-brand { font-size: clamp(20px, 2vw, 38px); font-weight: 700; text-shadow: 0 1px 6px #0009; }
 .hg-tv-brand img { width: clamp(24px, 2.5vw, 48px); }
 
 .hg-tv-nav button {
@@ -56,14 +81,18 @@
   padding: 0 .8em;
   border: 1px solid #e2f3ff35;
   border-radius: 999px;
-  background: #101b25c9;
-  box-shadow: inset 0 1px 0 #ffffff26;
+  background: linear-gradient(145deg, #ffffff17, #ffffff04 58%), var(--hg-media-button-tint);
+  box-shadow: var(--hg-media-rim);
   font-size: var(--tv-label);
   white-space: nowrap;
   pointer-events: auto;
 }
 
-.hg-tv-nav button[aria-current=page] { background: #daf6fc; color: #10222a; }
+.hg-tv-nav button[aria-current=page] {
+  background: var(--hg-media-button-glass);
+  color: var(--hg-media-on);
+  box-shadow: var(--hg-media-button-rim);
+}
 .hg-tv-nav button[aria-label=设置] { margin-left: .4em; }
 
 [data-tv] .cinema-home { --cinema-inset: var(--tv-x); }
@@ -80,6 +109,10 @@
   min-height: var(--tv-control);
   min-width: var(--tv-control);
   font-size: var(--tv-label);
+}
+
+[data-tv] .cinema-hero-controls .cinema-actions button:not(.cinema-play),
+[data-tv] .cinema-pager button {
   background: #0d171ed1;
 }
 
@@ -87,8 +120,6 @@
   width: auto;
   aspect-ratio: auto;
   padding: 0 1em;
-  color: #f6fafc;
-  background: #112c37e8;
 }
 
 [data-tv] .mode-full .hg-watch-heading {

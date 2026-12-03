@@ -1,0 +1,171 @@
+:where(.win-root) :where(button, summary):not(:where(
+  .hpp-media-card, .hpp-library-cover, .legacy-search-poster, .legacy-row-card, .cinema-resume, [data-tv-focus-cover], [role="switch"], .hg-toggle
+)) {
+  background: var(--hg-quiet-button-glass);
+  box-shadow: var(--hg-quiet-button-rim);
+  border-radius: var(--r-sm);
+}
+
+.hg-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: var(--r-sm);
+  background: var(--hg-quiet-button-glass);
+  box-shadow: var(--hg-quiet-button-rim);
+  color: var(--p-on);
+}
+
+.hg-button[data-variant="primary"] {
+  background: var(--hg-button-glass);
+  color: var(--p-on);
+  box-shadow: var(--hg-button-rim);
+  font-weight: 650;
+}
+
+.hg-button[data-variant="primary"],
+.hpp-page button.primary,
+.hpp-plugins-page .hpp-distribution-location button,
+.hpp-source-picker button.primary,
+.hg-watch-action,
+.tv-remote-scan > button {
+  -webkit-backdrop-filter: var(--hg-button-blur);
+  backdrop-filter: var(--hg-button-blur);
+}
+
+.hg-button.hg-icon-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--surface-border);
+  border-radius: 50%;
+  background: var(--hg-quiet-button-glass);
+}
+
+.hg-button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.win-root button.hg-toggle {
+  background: var(--hg-quiet-button-glass);
+  box-shadow: var(--hg-quiet-button-rim);
+}
+
+.win-root button.hg-toggle[aria-pressed="true"] {
+  background: var(--hg-button-glass);
+  box-shadow: var(--hg-button-rim);
+}
+
+.hg-panel {
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-lg);
+  background: var(--p-s1);
+  color: var(--p-on);
+  box-shadow: var(--hg-panel-rim);
+}
+
+.hg-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--p-s3);
+}
+
+.hg-segmented > .hg-segment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: var(--r-sm);
+  background: var(--hg-quiet-button-glass);
+  color: var(--p-mut);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.hg-segmented > .hg-segment[aria-pressed="true"] {
+  background: var(--hg-button-glass);
+  color: var(--p-on);
+  box-shadow: var(--hg-button-rim);
+}
+
+.hg-button:focus-visible,
+.hg-segmented > .hg-segment:focus-visible {
+  outline: 2px solid var(--hg-focus);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hg-button[data-variant="secondary"]:hover:not(:disabled),
+  .hg-segmented > .hg-segment[aria-pressed="false"]:hover {
+    background: var(--hg-button-glass);
+    color: var(--p-on);
+  }
+}
+
+/* Keep the native control for keyboard interaction and form submission. */
+#root :where(.win-root) select {
+  background: var(--hg-quiet-button-glass);
+  box-shadow: var(--hg-quiet-button-rim);
+  border-color: var(--surface-border);
+  max-inline-size: 100%;
+}
+
+.win-root select option { background-color: var(--p-s2); color: var(--p-on); }
+
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  .win-root select {
+    appearance: base-select;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .win-root select::picker(select) {
+    appearance: base-select;
+    max-inline-size: min(26rem, calc(100vw - 24px));
+    max-block-size: min(22rem, calc(100vh - 32px));
+    margin-block: 4px;
+    padding: 4px;
+    border: 1px solid var(--surface-border);
+    border-radius: var(--r-md);
+    background: var(--hg-quiet-button-sheen), var(--hg-picker-tint);
+    box-shadow: var(--hg-button-rim), 0 8px 22px #0004;
+    color: var(--p-on);
+    -webkit-backdrop-filter: var(--hg-button-blur);
+    backdrop-filter: var(--hg-button-blur);
+    overflow: auto;
+  }
+
+  .win-root select::picker-icon { color: currentColor; opacity: .7; }
+
+  .win-root select option {
+    min-block-size: 36px;
+    padding: 7px 10px;
+    border-radius: var(--r-sm);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    background: transparent;
+  }
+
+  .win-root select option:checked,
+  .win-root select option:not(:disabled):is(:hover, :focus-visible) {
+    background: var(--hg-button-glass);
+    box-shadow: var(--hg-quiet-button-rim);
+  }
+
+  .win-root select option:disabled { opacity: .55; }
+  .win-root select option:focus-visible { outline: 2px solid var(--hg-input-focus); outline-offset: -2px; }
+  .refined-mobile select option, [data-tv] select option { min-block-size: 44px; }
+}

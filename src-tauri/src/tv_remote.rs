@@ -1,0 +1,417 @@
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
+use tokio::sync::watch;
+use uuid::Uuid;
+
+pub const CODE_TTL: Duration = Duration::from_secs(90);
+const SESSION_IDLE: Duration = Duration::from_secs(45);
+const ACTION_TTL: Duration = Duration::from_secs(5);
+const HISTORY_LIMIT: usize = 32;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Action {
+    Search {
+        query: String,
+    },
+    Fill {
+        field: String,
+        value: String,
+        public: bool,
+    },
+    Move {
+        direction: Direction,
+    },
+    Confirm,
+    Back,
+    Pause,
+    Resume,
+    Seek {
+        seconds: i32,
+    },
+    Episode {
+        direction: EpisodeDirection,
+    },
+    Episodes,
+    Sources,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EpisodeDirection {
+    Previous,
+    Next,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteError {
+    CodeExpired,
+    Occupied(Uuid),
+    Disconnected,
+    Unsupported,
+    Invalid,
+    Busy,
+}
+
+impl RemoteError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::CodeExpired => "二维码已过期或已使用，请在电视刷新后再扫。",
+            Self::Occupied(_) => "电视已有客户端连接。是否断开对方并连接？",
+            Self::Disconnected => "电视已断开，请重新连接。",
+            Self::Unsupported => "当前连接不支持该操作。敏感内容请使用已配对的手机 App。",
+            Self::Invalid => "操作参数无效。",
+            Self::Busy => "电视正在处理，请稍后重试。",
+        }
+    }
+}
+
+pub fn validate_action(action: &Action, encrypted: bool) -> Result<(), RemoteError> {
+    match action {
+        Action::Search { query } if !query.trim().is_empty() && query.len() <= 1024 => Ok(()),
+        Action::Fill {
+            field,
+            value,
+            public,
+        } if !field.is_empty() && field.len() <= 64 && value.len() <= 16_384 => {
+            if value.trim().is_empty() {
+                return Err(RemoteError::Invalid);
+            }
+            if !encrypted && (!public || !is_public_text(value)) {
+                return Err(RemoteError::Unsupported);
+            }
+            Ok(())
+        }
+        Action::Move { .. } | Action::Confirm | Action::Back => Ok(()),
+        Action::Seek { seconds }
+            if encrypted && *seconds != 0 && (-3600..=3600).contains(seconds) =>
+        {
+            Ok(())
+        }
+        Action::Pause
+        | Action::Resume
+        | Action::Episode { .. }
+        | Action::Episodes
+        | Action::Sources
+            if encrypted =>
+        {
+            Ok(())
+        }
+        Action::Search { .. } | Action::Fill { .. } => Err(RemoteError::Invalid),
+        _ => Err(RemoteError::Unsupported),
+    }
+}
+
+fn is_public_text(value: &str) -> bool {
+    let value = value.trim();
+    let Ok(address) = url::Url::parse(value) else {
+        return true;
+    };
+    if !address.has_host()
+        && !value
+            .split_once(':')
+            .is_some_and(|(_, tail)| tail.starts_with("//"))
+    {
+        return true;
+    }
+    matches!(address.scheme(), "http" | "https")
+        && address.username().is_empty()
+        && address.password().is_none()
+        && !address.query_pairs().any(|(key, _)| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "token"
+                    | "access_token"
+                    | "password"
+                    | "secret"
+                    | "apikey"
+                    | "api_key"
+                    | "signature"
+                    | "sig"
+                    | "auth"
+                    | "x-amz-signature"
+            )
+        })
+}
+
+#[derive(Debug, Serialize)]
+pub struct Pending {
+    pub ticket: Uuid,
+    pub action: Action,
+}
+
+#[derive(Default)]
+pub struct RemoteSessions {
+    code: Option<(String, Instant)>,
+    session: Option<Session>,
+}
+
+struct Session {
+    id: Uuid,
+    token: String,
+    started_at: u64,
+    last_seen: Instant,
+    last_id: u32,
+    requests: VecDeque<Request>,
+    peer: Peer,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Peer {
+    Browser,
+    App { install: String, name: String },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Connection {
+    pub id: Uuid,
+    #[serde(flatten)]
+    pub peer: Peer,
+    pub started_at: u64,
+}
+
+struct Request {
+    id: u32,
+    ticket: Uuid,
+    expires: Instant,
+    queued: Option<Action>,
+    result: watch::Sender<Option<String>>,
+}
+
+fn matches_secret(expected: &str, actual: &str) -> bool {
+    expected.as_bytes().ct_eq(actual.as_bytes()).into()
+}
+
+pub fn connect_context(code: &str, takeover: Option<Uuid>) -> String {
+    match takeover {
+        Some(id) => format!("{code}\0{id}"),
+        None => code.to_owned(),
+    }
+}
+
+impl RemoteSessions {
+    pub fn new_code(&mut self, now: Instant) -> String {
+        let code = Uuid::new_v4().simple().to_string();
+        self.code = Some((code.clone(), now + CODE_TTL));
+        code
+    }
+
+    pub fn clear_code(&mut self) {
+        self.code = None;
+    }
+
+    pub fn connected(&mut self, now: Instant) -> bool {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| now >= session.last_seen + SESSION_IDLE)
+        {
+            self.disconnect();
+        }
+        self.session.is_some()
+    }
+
+    pub fn redeem(
+        &mut self,
+        code: &str,
+        takeover: Option<Uuid>,
+        now: Instant,
+    ) -> Result<String, RemoteError> {
+        self.check_code(code, now)?;
+        self.check_slot(&Peer::Browser, takeover, now)?;
+        Ok(self.start(Peer::Browser, now))
+    }
+
+    pub fn check_code(&self, code: &str, now: Instant) -> Result<(), RemoteError> {
+        if !self
+            .code
+            .as_ref()
+            .is_some_and(|(expected, expires)| now < *expires && matches_secret(expected, code))
+        {
+            return Err(RemoteError::CodeExpired);
+        }
+        Ok(())
+    }
+
+    pub fn consume_code(&mut self, code: &str, now: Instant) -> Result<(), RemoteError> {
+        self.check_code(code, now)?;
+        self.clear_code();
+        Ok(())
+    }
+
+    pub fn check_slot(
+        &mut self,
+        peer: &Peer,
+        takeover: Option<Uuid>,
+        now: Instant,
+    ) -> Result<(), RemoteError> {
+        self.connected(now);
+        if let Some(session) = &self.session {
+            match (&session.peer, peer, takeover) {
+                (_, _, Some(expected)) if expected == session.id => {}
+                (Peer::App { install: old, .. }, Peer::App { install: next, .. }, None)
+                    if old == next => {}
+                _ => return Err(RemoteError::Occupied(session.id)),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn start(&mut self, peer: Peer, now: Instant) -> String {
+        self.disconnect();
+        self.clear_code();
+        let token = Uuid::new_v4().simple().to_string();
+        self.session = Some(Session {
+            id: Uuid::new_v4(),
+            token: token.clone(),
+            started_at: crate::tv_pairing::unix_seconds(),
+            last_seen: now,
+            last_id: 0,
+            requests: VecDeque::new(),
+            peer,
+        });
+        token
+    }
+
+    pub fn connection(&mut self, now: Instant) -> Option<Connection> {
+        self.connected(now);
+        self.session.as_ref().map(|session| Connection {
+            id: session.id,
+            peer: session.peer.clone(),
+            started_at: session.started_at,
+        })
+    }
+
+    pub fn revoke(&mut self, install: &str) {
+        if matches!(&self.session, Some(Session { peer: Peer::App { install: id, .. }, .. }) if id == install)
+        {
+            self.disconnect();
+        }
+    }
+
+    pub fn check_transport(
+        &mut self,
+        token: &str,
+        encrypted: bool,
+        now: Instant,
+    ) -> Result<(), RemoteError> {
+        self.connected(now);
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|session| encrypted == matches!(session.peer, Peer::App { .. }))
+        {
+            return Err(RemoteError::Disconnected);
+        }
+        self.check(token, now)
+    }
+
+    pub fn check(&mut self, token: &str, now: Instant) -> Result<(), RemoteError> {
+        self.connected(now);
+        let session = self
+            .session
+            .as_mut()
+            .filter(|session| matches_secret(&session.token, token))
+            .ok_or(RemoteError::Disconnected)?;
+        session.last_seen = now;
+        Ok(())
+    }
+
+    pub fn disconnect(&mut self) {
+        if let Some(session) = self.session.take() {
+            for request in session.requests {
+                if request.result.borrow().is_none() {
+                    request
+                        .result
+                        .send_replace(Some(RemoteError::Disconnected.message().into()));
+                }
+            }
+        }
+    }
+
+    pub fn submit(
+        &mut self,
+        token: &str,
+        id: u32,
+        action: Action,
+        now: Instant,
+    ) -> Result<watch::Receiver<Option<String>>, RemoteError> {
+        self.check(token, now)?;
+        let session = self
+            .session
+            .as_mut()
+            .expect("check requires an active session");
+        if let Some(retry) = session.requests.iter().find(|request| request.id == id) {
+            return Ok(retry.result.subscribe());
+        }
+        if id <= session.last_id {
+            return Err(RemoteError::Invalid);
+        }
+        if session.requests.len() == HISTORY_LIMIT {
+            if session
+                .requests
+                .front()
+                .is_some_and(|request| request.result.borrow().is_none())
+            {
+                return Err(RemoteError::Busy);
+            }
+            session.requests.pop_front();
+        }
+        session.last_id = id;
+        let (result, receiver) = watch::channel(None);
+        session.requests.push_back(Request {
+            id,
+            ticket: Uuid::new_v4(),
+            expires: now + ACTION_TTL,
+            queued: Some(action),
+            result,
+        });
+        Ok(receiver)
+    }
+
+    pub fn take(&mut self, now: Instant) -> Option<Pending> {
+        self.connected(now);
+        let session = self.session.as_mut()?;
+        for request in &mut session.requests {
+            if now >= request.expires && request.result.borrow().is_none() {
+                request.queued = None;
+                request
+                    .result
+                    .send_replace(Some("电视未确认操作结果。".into()));
+            }
+            if let Some(action) = request.queued.take() {
+                return Some(Pending {
+                    ticket: request.ticket,
+                    action,
+                });
+            }
+        }
+        None
+    }
+
+    pub fn finish(&mut self, ticket: Uuid, message: String) {
+        if let Some(request) = self.session.as_mut().and_then(|session| {
+            session
+                .requests
+                .iter_mut()
+                .find(|request| request.ticket == ticket)
+        }) {
+            if request.result.borrow().is_none() {
+                request.result.send_replace(Some(message));
+            }
+        }
+    }
+}

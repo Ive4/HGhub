@@ -2,6 +2,71 @@ use hghub_hpp::{library::Library, model, PluginManager};
 use serde_json::json;
 
 #[test]
+fn tracking_marks_only_new_unfinished_episodes_for_their_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.json");
+    let library = Library::open(path.clone()).unwrap();
+    let item = json!({"id":"series","title":"追更测试","episodeCount":12});
+    let before = json!([
+        {"id":"opaque:a","index":10,"label":"第 10 集"},
+        {"id":"opaque:b","index":11,"label":"第 11 集"},
+        {"id":"opaque:c","index":12,"label":"第 12 集"}
+    ]);
+    for plugin in ["a", "b"] {
+        library.operation("tracking.sync", &json!({"pluginId":plugin,"item":item,"playlistId":"main","episodes":before,"enable":true})).unwrap();
+    }
+    let get = |library: &Library, plugin| library.operation("get", &json!({"pluginId":plugin,"mediaId":"series"})).unwrap();
+    assert!(get(&library,"a")["trackingUpdate"].is_null());
+
+    let mut after = before.as_array().unwrap().clone();
+    after.push(json!({"id":"opaque:d","index":13,"label":"第 13 集","at":2000}));
+    after.push(json!({"id":"opaque:e","index":14,"label":"第 14 集","at":3000}));
+    let refresh = json!({"pluginId":"a","item":item,"playlistId":"main","episodes":after});
+    assert_eq!(library.operation("tracking.sync", &refresh).unwrap(), 2);
+    assert_eq!(get(&library,"a")["trackingUpdate"], json!({"label":"第 14 集","at":3000}));
+    assert!(get(&library,"b")["trackingUpdate"].is_null());
+
+    let progress = |episode, completed| json!({"pluginId":"a","mediaId":"series","playlistId":"main","episodeId":episode,"positionSec":42,"completed":completed});
+    library.operation("progress.set", &progress("opaque:e",false)).unwrap();
+    assert_eq!(get(&library,"a")["trackingUpdate"]["at"], 3000);
+    library.operation("progress.set", &progress("opaque:e",true)).unwrap();
+    assert_eq!(get(&library,"a")["trackingUpdate"]["at"], 2000);
+    library.operation("progress.set", &progress("opaque:d",true)).unwrap();
+    library.operation("progress.set", &progress("opaque:a",false)).unwrap();
+    drop(library);
+    let library = Library::open(path).unwrap();
+    assert_eq!(library.operation("tracking.sync", &refresh).unwrap(), 0);
+    assert!(get(&library,"a")["trackingUpdate"].is_null());
+    assert_eq!(get(&library,"a")["lastProgress"]["episodeId"], "opaque:a");
+}
+
+#[test]
+fn older_tracking_records_use_the_saved_episode_count_and_stable_detection_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("library.json")).unwrap();
+    for (id, count) in [("known", Some(10)), ("unknown", None)] {
+        let mut item = json!({"id":id,"title":id});
+        if let Some(count) = count { item["episodeCount"] = json!(count); }
+        library.operation("put", &json!({"pluginId":"a","item":item,"tracking":true})).unwrap();
+        let input = json!({"pluginId":"a","item":{"id":id,"title":id,"episodeCount":11},"playlistId":"main","episodes":[
+            {"id":"opaque:a","index":10,"label":"第 10 集"},
+            {"id":"opaque:b","index":11,"label":"第 11 集"}
+        ]});
+        assert_eq!(library.operation("tracking.sync", &input).unwrap(), u32::from(count.is_some()));
+        let params = json!({"pluginId":"a","mediaId":id});
+        let entry = library.operation("get", &params).unwrap();
+        if count.is_some() {
+            assert_eq!(entry["trackingUpdate"]["label"], "第 11 集");
+            assert!(entry["trackingUpdate"]["at"].as_u64().unwrap() > 0);
+        } else {
+            assert!(entry["trackingUpdate"].is_null());
+        }
+        assert_eq!(library.operation("tracking.sync", &input).unwrap(), 0);
+        assert_eq!(library.operation("get", &params).unwrap()["trackingUpdate"], entry["trackingUpdate"]);
+    }
+}
+
+#[test]
 fn selected_history_removal_preserves_other_sources_and_favorites() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.json");

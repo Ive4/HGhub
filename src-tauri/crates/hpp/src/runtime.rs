@@ -404,6 +404,7 @@ struct Call {
     params: Transfer,
     deadline: Instant,
     user_auth: bool,
+    refresh_http: bool,
     web_wait: Option<Instant>,
     cancel: CancellationToken,
     reply: oneshot::Sender<Result<Transfer>>,
@@ -769,6 +770,20 @@ impl Worker {
                         let Some(c) = calls.get(&scope) else {
                             continue;
                         };
+                        use crate::network::HttpCacheMode;
+                        let cache = if c.method.starts_with("auth.") || c.method.starts_with("interact.")
+                            || matches!(c.method.as_str(), "ui.submit" | "comments.send" | "comments.like"
+                                | "progress.report" | "transformResource")
+                        {
+                            HttpCacheMode::Bypass
+                        } else if c.refresh_http || matches!(c.method.as_str(), "media.resolvePlayback" | "live.resolve"
+                            | "resolver.resolve" | "updates.check")
+                            || (c.method == "endpoints.list" && c.params.json()["refresh"] == true)
+                        {
+                            HttpCacheMode::Revalidate
+                        } else {
+                            HttpCacheMode::Default
+                        };
                         let cancel = c.cancel.child_token();
                         tasks.insert(id.clone(), (scope, cancel.clone()));
                         let store = store.clone();
@@ -782,7 +797,7 @@ impl Worker {
                                 p.validate(8 * 1024 * 1024)?;
                                 let op = msg["op"].as_str().unwrap_or("");
                                 if op == "http" {
-                                    network.fetch(p, cancel.clone()).await
+                                    network.fetch(p, cancel.clone(), cache).await
                                 } else if let Some(op) = op.strip_prefix("storage.") {
                                     store.operation(op, &p)
                                 } else if let Some(op) = op.strip_prefix("cookies.") {
@@ -871,7 +886,7 @@ impl Worker {
         params: Transfer,
         budget: Duration,
     ) -> Result<Transfer> {
-        self.call_scoped(id, method, params, budget, false).await
+        self.call_scoped(id, method, params, budget, false, false).await
     }
     pub async fn call_scoped(
         &self,
@@ -880,6 +895,7 @@ impl Worker {
         params: Transfer,
         budget: Duration,
         user_auth: bool,
+        refresh_http: bool,
     ) -> Result<Transfer> {
         params.validate(8 * 1024 * 1024)?;
         let permit = self
@@ -912,6 +928,7 @@ impl Worker {
                 params,
                 deadline: Instant::now() + budget,
                 user_auth,
+                refresh_http,
                 web_wait: None,
                 cancel,
                 reply,

@@ -1,4 +1,4 @@
-package com.hghub.player
+package com.freelove.player
 
 import java.net.URI
 import java.net.URISyntaxException

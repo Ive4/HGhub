@@ -1,13 +1,15 @@
 //! Distribution is a host operation. Downloads never inherit a plugin's credentials.
 use super::*;
 use crate::{kazumi, tvbox};
+use crate::disk_cache::{Entry as CacheEntry, Kind as CacheKind, Metadata as CacheMetadata};
+use reqwest::{header::HeaderMap, Method, StatusCode};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-const JS_LIMIT: usize = 2 * 1024 * 1024;
+pub(super) const JS_LIMIT: usize = 2 * 1024 * 1024;
 const MANIFEST_LIMIT: usize = 1024 * 1024;
 const TVBOX_LIMIT: usize = 4 * 1024 * 1024;
 const MANIFEST_ENTRIES: usize = 500;
@@ -19,7 +21,7 @@ pub(crate) enum ImportInput {
     Content(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ImportKind {
     Hpp,
@@ -381,6 +383,62 @@ impl PluginManager {
             self.cooldown.clone(),
         )
     }
+    async fn cached_document(
+        &self,
+        network: &Network,
+        location: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(Vec<u8>, String)>> {
+        let mut headers = HeaderMap::new();
+        let Some(target) = network.cache_target(location, &headers) else { return Ok(None) };
+        headers.insert("cache-control", reqwest::header::HeaderValue::from_static("no-cache"));
+        let kind = CacheKind::Plugins;
+        let identity = json!([target.as_str(), limit, network.strict(), crate::proxy::get()]);
+        let Some(mut ticket) = self.disk_cache.start(kind, "host.distribution", identity, cancel).await? else {
+            return Ok(None);
+        };
+        let old = ticket.entry.take();
+        let validator = old.as_ref().and_then(|entry| entry.meta.validator());
+        let (body, final_url, meta) = tokio::time::timeout(Duration::from_secs(15), async {
+            let mut response = network.request_with_validator(
+                location, Method::GET, headers, None, false, true, crate::network::Queue::Api,
+                cancel, validator,
+            ).await?;
+            let status = response.status();
+            let eligible = Network::cacheable_response(&response, &target);
+            let final_url = response.url().to_string();
+            if status == StatusCode::NOT_MODIFIED && eligible {
+                if let Some(entry) = old {
+                    let meta = CacheMetadata::refreshed(response.headers(), Some(&entry.meta), kind);
+                    return Ok((entry.body, final_url, meta));
+                }
+            }
+            if !status.is_success() {
+                return Err(PluginError::new("NETWORK", format!("下载失败：HTTP {}", status.as_u16())));
+            }
+            let meta = if eligible && status == StatusCode::OK {
+                CacheMetadata::refreshed(response.headers(), None, kind)
+                    .filter(|meta| meta.validator().is_some())
+            } else {
+                None
+            };
+            let mut body = Vec::new();
+            while let Some(chunk) = tokio::select! {
+                _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                result = response.chunk() => result.map_err(|_| PluginError::new("NETWORK", "下载响应读取失败"))?,
+            } {
+                if chunk.len() > limit - body.len() {
+                    return Err(PluginError::invalid("下载响应超过大小限制"));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok((body, final_url, meta))
+        }).await.map_err(|_| PluginError::timeout())??;
+        ticket.finish(meta.map(|meta| CacheEntry { meta, body: body.clone() })).await;
+        Ok(Some((body, final_url)))
+    }
+
     async fn load_document(
         &self,
         location: &str,
@@ -403,19 +461,21 @@ impl PluginManager {
         }
         let (bytes, final_location) = if remote(location) {
             let network = Arc::new(self.distribution_network()?);
-            let response = network.fetch(Transfer::from_json(json!({"url":location,"responseType":"bytes","credentials":"omit","maxBytes":limit,"retry":0})), cancel.clone()).await?;
-            let meta = response.json();
-            if meta["ok"] != true {
-                return Err(PluginError::new(
-                    "NETWORK",
-                    format!("下载失败：HTTP {}", meta["status"]),
-                ));
+            if let Some(cached) = self.cached_document(&network, location, limit, cancel).await? {
+                cached
+            } else {
+                let response = network.fetch(Transfer::from_json(json!({"url":location,"responseType":"bytes","credentials":"omit","maxBytes":limit,"retry":0})), cancel.clone(), crate::network::HttpCacheMode::Bypass).await?;
+                let meta = response.json();
+                if meta["ok"] != true {
+                    return Err(PluginError::new(
+                        "NETWORK",
+                        format!("下载失败：HTTP {}", meta["status"]),
+                    ));
+                }
+                let bytes = response.field("data")
+                    .ok_or_else(|| PluginError::internal("下载缺少内容"))?.bytes()?;
+                (bytes, meta["url"].as_str().unwrap_or(location).into())
             }
-            let bytes = response
-                .field("data")
-                .ok_or_else(|| PluginError::internal("下载缺少内容"))?
-                .bytes()?;
-            (bytes, meta["url"].as_str().unwrap_or(location).into())
         } else if location.starts_with("content://") {
             let reader = self
                 .document_reader
@@ -787,7 +847,7 @@ impl PluginManager {
         Ok(items)
     }
 
-    async fn candidate_code(
+    pub(super) async fn candidate_code(
         &self,
         candidate: &Candidate,
         cancel: &CancellationToken,
@@ -832,6 +892,21 @@ impl PluginManager {
         request_id: &str,
     ) -> Result<ImportPreview> {
         self.preview_input(Some(kind), ImportInput::Locations(locations), request_id).await
+    }
+
+    pub(super) async fn sync_candidates(
+        &self,
+        location: &str,
+        kind: ImportKind,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Candidate>> {
+        let document = self.load_document(location, Some(kind), cancel).await?;
+        if document.byte_len > kind.document_limit() {
+            return Err(PluginError::invalid("插件来源超过读取大小上限"));
+        }
+        let list = import_list(&document.text, kind)?;
+        let (_, _, candidates) = self.candidates(location, document, list, cancel).await?;
+        Ok(candidates)
     }
 
     pub(crate) async fn preview_input(

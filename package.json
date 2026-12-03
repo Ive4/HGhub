@@ -1,7 +1,7 @@
 {
   "name": "huangguo-client",
   "private": true,
-  "version": "0.0.6",
+  "version": "0.1.0",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {
@@ -21,7 +21,10 @@
     "android:init": "tauri android init",
     "android:icons": "node scripts/sync-android-icons.mjs",
     "android:dev": "tauri android dev",
-    "android:build": "tauri android build"
+    "android:build": "tauri android build",
+    "ios:dev": "node scripts/prepare-remote-speech.mjs ios && tauri ios dev",
+    "ios:build": "node scripts/prepare-remote-speech.mjs ios && tauri ios build",
+    "harmony:prepare": "node scripts/build-harmony-remote.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.4",

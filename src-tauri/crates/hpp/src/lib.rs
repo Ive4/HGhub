@@ -1,6 +1,7 @@
 //! HGhub Plugin Protocol host. No content providers or upstream-specific code.
 pub mod capabilities;
 mod content;
+mod disk_cache;
 pub mod error;
 mod forms;
 pub mod ipc;

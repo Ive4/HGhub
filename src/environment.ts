@@ -1,5 +1,5 @@
 export const APP_VERSION = __APP_VERSION__;
 const ua = navigator.userAgent;
-export const platform = /Android/i.test(ua) ? "android" : /iPhone|iPad|iPod/i.test(ua) || /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1 ? "ios" : /Macintosh|Mac OS X/i.test(ua) ? "macos" : /Linux/i.test(ua) ? "linux" : "windows";
-export const isMobile = platform === "android" || platform === "ios";
-export const isTv = platform === "android" && /\bHGhubTV\b/.test(ua);
+export const platform = import.meta.env.MODE === "harmony" ? "harmony" : /Android/i.test(ua) ? "android" : /iPhone|iPad|iPod/i.test(ua) || /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1 ? "ios" : /Macintosh|Mac OS X/i.test(ua) ? "macos" : /Linux/i.test(ua) ? "linux" : "windows";
+export const isMobile = platform === "android" || platform === "ios" || platform === "harmony";
+export const isAndroidTv = platform === "android" && /\bHGhubTV\b/.test(ua);

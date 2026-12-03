@@ -102,12 +102,14 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   const scopeToggle = page.getByRole("button", { name:"搜索来源与筛选", exact:true });
   const scopePanel = page.locator(".refined-search .refined-scope");
   await scopePanel.waitFor();
+  assert.equal(await page.getByRole("button", { name: "管理插件", exact: true }).count(), 1);
   const sidebar = await scopePanel.boundingBox(), results = await page.locator(".refined-search-results").boundingBox();
   assert(results.x >= sidebar.x + sidebar.width, "Desktop results sit beside the source controls");
   await scopeToggle.click();
   await scopePanel.waitFor({state:"hidden"});
+  assert.equal(await page.getByRole("button", { name: "管理插件", exact: true }).count(), 1);
   await scopeToggle.click();
-  await page.locator(".refined-scope-segments").getByRole("button", { name: "单个来源", exact: true }).click();
+  await page.locator(".refined-scope-segments").getByRole("button", { name: "单选", exact: true }).click();
   await page.locator(".hpp-scope").getByRole("radio", { name: names[0], exact: true }).check();
   const search = async q => { await page.getByRole("textbox", { name: "搜索所有插件", exact: true }).fill(q); await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click(); };
   await search("slow"); await search("fast");
@@ -119,7 +121,7 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   assert.equal(await page.locator(".legacy-search-poster:visible").count(), 23);
   assert.equal(await page.getByRole("button", { name: /搜索slow/ }).count(), 0);
   await page.screenshot({ path: join(output, "browsing-pagination.png") });
-  await page.locator(".refined-scope-segments").getByRole("button", { name: "多个来源", exact: true }).click();
+  await page.locator(".refined-scope-segments").getByRole("button", { name: "多选", exact: true }).click();
   await page.locator(".hpp-scope").getByRole("checkbox", { name: names[1], exact: true }).check();
   await search("partial");
   await page.getByRole("button", { name: `${names[1]} · 0`, exact: true }).waitFor();
@@ -128,7 +130,10 @@ export async function testPluginBrowsing({ page, dispatch, root, output, report,
   await page.getByRole("button", { name: `${names[0]} · 18`, exact: true }).click();
   await page.getByRole("button", { name: /搜索partial · 0/ }).waitFor();
   assert.equal(await next.isVisible(), false, "A short search source strip hides its arrows");
-  await page.locator(".refined-scope-segments").getByRole("button", { name: "综合", exact: true }).click();
+  await page.locator(".refined-scope-segments").getByRole("button", { name: "单选", exact: true }).click();
+  assert.equal(await page.locator(".hpp-scope input:checked").count(), 1);
+  assert(await page.locator(".hpp-scope").getByRole("radio", { name: names[0], exact: true }).isChecked());
+  await page.locator(".refined-scope-segments").getByRole("button", { name: "全部", exact: true }).click();
   await search("来源分栏");
   const searchStrip = page.getByRole("navigation", { name: "搜索结果来源" });
   await searchStrip.getByRole("button", { name: names.at(-1) + " · 18", exact: true }).waitFor();

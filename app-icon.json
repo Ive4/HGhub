@@ -1,0 +1,5 @@
+{
+  "default": "app-icon.svg",
+  "bg_color": "#1D2BE2",
+  "android_fg": "src-tauri/icons/mobile-icon.svg"
+}

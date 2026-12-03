@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ICpu, IBack, IPlus, IChevR } from "../icons";
+import { IconButton, SegmentedControl } from "../components/ui";
+import { IBack, ICheck, IChevR, ICpu, IFileText, IList, IPlus, IRefresh, ISearch, ITrash } from "../icons";
 import { pluginError, type InstalledPlugin } from "../plugins/client";
 import type { Endpoint, Setting } from "../plugins/protocol";
 import { usePluginRequests } from "../plugins/usePluginRequests";
@@ -328,18 +329,34 @@ function PluginManagement({ plugins, reload, focusId = "", onBack }: { plugins: 
       <button className="plugin-reorder-handle" aria-label={`长按拖动 ${p.meta.name} 排序`} title="长按拖动排序；键盘可用上下方向键" disabled={busy} onPointerDown={e=>beginDrag(e,p.meta.id,kind)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={clearDrag} onLostPointerCapture={clearDrag} onKeyDown={e=>{if(e.key==="ArrowUp"||e.key==="ArrowDown"){e.preventDefault();keyMove(p.meta.id,kind,e.key==="ArrowUp"?-1:1);}}}>⠿</button>
     </article>;
   }
-  return <><header className="hpp-header cinema-management-header"><button className="cinema-management-back" aria-label="返回" onClick={showMobileDetail ? closeDetail : onBack}><IBack size={20}/></button><h1>{showMobileDetail ? selectedPlugin?.meta.name ?? selectedGroup?.name ?? "插件中心" : "插件中心"}</h1>{isMobile&&!showMobileDetail&&tab==="installed"&&<button className="plugin-mobile-import" aria-label="导入插件" onClick={()=>setTab("import")}><IPlus size={22}/></button>}</header><nav className="hpp-provider-tabs" aria-label="插件中心分栏" hidden={showMobileDetail}>
-    <div className="plugin-management-segments">
-      <button aria-pressed={tab === "installed"} onClick={() => setTab("installed")}>{isMobile?`已安装 ${plugins.length}`:`已安装插件 (${plugins.length})`}</button>
-      <button aria-pressed={tab === "import"} onClick={() => setTab("import")}>{isMobile?"导入与订阅":"导入与列表订阅"}</button>
-    </div>
-  </nav><div className="hpp-scroll"><div className="hpp-content">
+  return <><header className="hpp-header cinema-management-header">
+    <IconButton aria-label="返回" onClick={showMobileDetail ? closeDetail : onBack}><IBack size={20}/></IconButton>
+    <h1>{showMobileDetail ? selectedPlugin?.meta.name ?? selectedGroup?.name ?? "插件中心" : "插件中心"}</h1>
+    {isMobile && !showMobileDetail && tab === "installed" && <IconButton className="plugin-mobile-import" aria-label="导入插件" data-tv-remote-confirm onClick={() => setTab("import")}><IPlus size={20}/></IconButton>}
+    <nav className="hpp-provider-tabs" aria-label="插件中心分栏" hidden={showMobileDetail} data-tv-remote-confirm>
+      <SegmentedControl className="plugin-management-segments" label="插件视图" value={tab} onChange={setTab} options={[
+        { value: "installed", label: <><IList size={16}/>{isMobile ? `已安装 ${plugins.length}` : `已安装插件 (${plugins.length})`}</> },
+        { value: "import", label: <><IPlus size={16}/>{isMobile ? "导入与订阅" : "导入与列表订阅"}</> },
+      ]}/>
+    </nav>
+  </header><div className="hpp-scroll"><div className="hpp-content">
     <div hidden={tab !== "import"} className="plugin-import-layout"><PluginDistribution plugins={plugins} reload={reload} /></div>
     <div hidden={tab !== "installed"}>
     <div className={`refined-plugin-workspace${detailOpen ? " has-selection" : ""}`}><div className="refined-plugin-list">
     <div className="source-management-tools">
+      <div className="plugin-search-field">
+        <ISearch size={17}/>
+        <input className="refined-plugin-filter" type="search" aria-label="查找来源或订阅" placeholder="查找来源或订阅"
+          value={filter} onChange={event => setFilter(event.target.value)}/>
+      </div>
+      <nav className="plugin-kind-tabs" aria-label="插件类型">{[["all","全部"],["source","内容源"],["resolver","解析器"]].map(([id,label])=><button key={id} aria-pressed={kindFilter===id} onClick={()=>{setKindFilter(id);if(id==="resolver")setSourceFilter("all");}}>{label} <small>{plugins.filter(p=>id==="all"||(p.meta.kind==="resolver"?"resolver":"source")===id).length}</small></button>)}</nav>
+      {kindFilter !== "resolver" && <nav className="plugin-kind-tabs source-state-filters" aria-label="片源状态">
+        {[["all", "全部状态"], ...Object.entries(sourceStates)].map(([id, label]) =>
+          <button type="button" key={id} aria-pressed={sourceFilter === id} onClick={() => setSourceFilter(id)}>{label}</button>)}
+      </nav>}
       <div className="source-scan"><button type="button" className="primary" disabled={busy || (progress?.running ? progress.stopped : !checkable.length)}
         onClick={() => progress?.running ? sourceChecks.stop() : void sourceChecks.run(checkable, { kind: "all" })}>
+        {!progress?.running && <ICheck size={16}/>}
         {progress?.running ? progress.stopped ? "正在停止" : "停止检测" : "一键检测"}
       </button>
       {progress?.running && <progress aria-label="来源检测进度" max={progress.total} value={progress.completed}/>}
@@ -347,17 +364,11 @@ function PluginManagement({ plugins, reload, focusId = "", onBack }: { plugins: 
         onClick={() => openMarkDialog(invalidCandidates)}>标记无效（{invalidCandidates.length}）</button>}
       {undoTargets.length > 0 && <button type="button" disabled={busy || progress?.running}
         onClick={() => void changeAvailability("undo", undoTargets)}>撤销标记</button>}
-      <button type="button" className="plugin-sync-trigger" aria-expanded={syncOpen} aria-controls={syncOpen ? "plugin-config-sync" : undefined} onClick={() => setSyncOpen(open => !open)}>WebDAV 同步</button>
+      <button type="button" className="plugin-sync-trigger" aria-expanded={syncOpen} aria-controls={syncOpen ? "plugin-config-sync" : undefined} onClick={() => setSyncOpen(open => !open)}><IRefresh size={16}/>WebDAV 同步</button>
       </div>
       <p className="source-scan-summary" role="status">{progress?.running ? `已检测 ${progress.completed} / ${progress.total} · 正在检测 ${progress.activeIds.size} 个` : (progress?.stopped ? "已停止 · " : "") + checkSummary}</p>
       {progress?.error && <ErrorMessage error={progress.error}/>}
-      <input className="refined-plugin-filter" type="search" aria-label="查找来源或订阅" placeholder="查找来源或订阅" value={filter} onChange={e=>setFilter(e.target.value)}/>
     </div>
-    <nav className="plugin-kind-tabs" aria-label="插件类型">{[["all","全部"],["source","内容源"],["resolver","解析器"]].map(([id,label])=><button key={id} aria-pressed={kindFilter===id} onClick={()=>{setKindFilter(id);if(id==="resolver")setSourceFilter("all");}}>{label} <small>{plugins.filter(p=>id==="all"||(p.meta.kind==="resolver"?"resolver":"source")===id).length}</small></button>)}</nav>
-    {kindFilter !== "resolver" && <nav className="plugin-kind-tabs source-state-filters" aria-label="片源状态">
-      {[["all", "全部状态"], ...Object.entries(sourceStates)].map(([id, label]) =>
-        <button type="button" key={id} aria-pressed={sourceFilter === id} onClick={() => setSourceFilter(id)}>{label}</button>)}
-    </nav>}
     <ErrorMessage error={error} />
 
     {!plugins.length && <div className="hpp-empty"><ICpu size={40}/><h2>还没有安装插件</h2><p>导入数据源开始观看，或添加解析器拓展播放能力。</p><button className="primary" onClick={() => setTab("import")}>导入插件</button></div>}
@@ -436,7 +447,7 @@ function PluginManagement({ plugins, reload, focusId = "", onBack }: { plugins: 
         {pluginProgress && <SourceCheckProgressView progress={pluginProgress}/>}
       </>}
       <PluginOptions key={selectedPlugin.meta.id+selectedPlugin.revision} plugin={selectedPlugin} reload={reload}>
-        <section className="plugin-maintenance"><h3>版本维护</h3>{selectedPlugin.enabled&&selectedPlugin.status!=="ready"&&<button disabled={busy} onClick={()=>void perform("retry",{id:selectedPlugin.meta.id})}>重试初始化</button>}{selectedPlugin.canRestore&&<button disabled={busy} onClick={()=>void perform("restore",{id:selectedPlugin.meta.id})}>恢复上一可用版本</button>}<button onClick={()=>setTab("import")}>插件更新与订阅</button><button className="danger" disabled={busy} onClick={()=>{if(window.confirm("移除「"+selectedPlugin.meta.name+"」及其本地存储与 Cookie？"))void perform("remove",{id:selectedPlugin.meta.id});}}>移除插件</button></section>
+        <section className="plugin-maintenance"><h3>版本维护</h3>{selectedPlugin.enabled&&selectedPlugin.status!=="ready"&&<button disabled={busy} onClick={()=>void perform("retry",{id:selectedPlugin.meta.id})}>重试初始化</button>}{selectedPlugin.canRestore&&<button disabled={busy} onClick={()=>void perform("restore",{id:selectedPlugin.meta.id})}>恢复上一可用版本</button>}<button onClick={()=>setTab("import")}><IRefresh size={16}/>插件更新与订阅</button><button className="danger" disabled={busy} onClick={()=>{if(window.confirm("移除「"+selectedPlugin.meta.name+"」及其本地存储与 Cookie？"))void perform("remove",{id:selectedPlugin.meta.id});}}><ITrash size={16}/>移除插件</button></section>
       </PluginOptions>
     </section> : <div className="hpp-empty"><ICpu size={32}/><h2>插件详情</h2><p>从左侧选择插件或分组。</p></div>}</aside></div>
     {markDialog && <MarkInvalidDialog plugins={markDialog} busy={busy} error={error} onClose={() => setMarkDialog(null)}
@@ -472,7 +483,7 @@ function PluginOptions({ plugin: p, reload, children }: { plugin: InstalledPlugi
       setBusy(true);setError("");void request<typeof probes>("endpoint.probe", {id:p.meta.id}).then(setProbes).catch(e=>setError(pluginError(e))).finally(()=>setBusy(false));
     }}>探测站点线路</button></div>}
     {!!probes.length && <ul className="hpp-probes">{probes.map(result=><li key={result.id}>{endpoints.find(e=>e.id===result.id)?.label||result.id} · {result.ok?`可达 · ${result.latencyMs} ms`:result.error||`HTTP ${result.status}`}</li>)}</ul>}
-    <button onClick={() => void request<unknown[]>("logs", { id: p.meta.id }).then(setLogs).catch(e => setError(pluginError(e)))}>读取运行日志</button>
+    <button onClick={() => void request<unknown[]>("logs", { id: p.meta.id }).then(setLogs).catch(e => setError(pluginError(e)))}><IFileText size={16}/>读取运行日志</button>
     {!!logs.length && <pre className="hpp-logs">{logs.map(x => JSON.stringify(x)).join("\n")}</pre>}{children}</div>
   </div>;
 }

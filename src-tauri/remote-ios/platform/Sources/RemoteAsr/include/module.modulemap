@@ -1,0 +1,5 @@
+module RemoteAsr {
+  header "RemoteAsr.h"
+  link "c++"
+  export *
+}

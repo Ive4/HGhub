@@ -1,27 +1,26 @@
 .win-root {
-  --hg-mobile-dock-space: calc(49px + var(--sab, 0px));
+  --hg-titlebar-height: calc(clamp(42px, 3.9vw, 62px) + clamp(8px, .84vw, 14px) + 14px);
+}
+
+.win-root[data-mobile-dock] {
+  --hg-mobile-dock-space: calc(52px + var(--sab, 0px));
 }
 
 .win-root .hg-titlebar {
-  position: relative;
+  position: absolute;
+  inset: 0 0 auto;
   z-index: 32;
   display: flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  height: calc(clamp(42px, 3.9vw, 62px) + clamp(8px, .84vw, 14px) + 14px);
+  height: var(--hg-titlebar-height);
   padding: 0;
-  background: radial-gradient(ellipse at 50% 0%, var(--p-s3), transparent 64%), var(--p-bg);
+  background: transparent;
 }
 
 .win-root[data-shared-canvas] { --hg-page-canvas: var(--p-canvas); }
-.win-root[data-shared-canvas] > .hg-titlebar { background: var(--hg-page-canvas); }
-
-.win-root .hg-titlebar-overlay {
-  position: absolute;
-  inset: 0 0 auto;
-  background: transparent;
-}
+.hg-titlebar:not(.hg-titlebar-overlay) + .hg-app-body { padding-block-start: var(--hg-titlebar-height); }
 
 .hg-titlebar > .win-caption-buttons {
   position: absolute;
@@ -30,59 +29,42 @@
 }
 
 .hg-titlebar-overlay > .win-caption-buttons {
-  border-radius: 8px;
+  border-radius: var(--r-sm);
   overflow: hidden;
-  background: rgba(18,18,18,.7);
+  background: var(--hg-media-glass);
 }
 .hg-titlebar-overlay > .win-caption-buttons button { color: white; }
 
 .hg-main-nav {
-  --nav-ink: #f5f5f5;
-  --nav-solid: #282828;
-  --nav-tint: rgba(22, 22, 22, .48);
-  --nav-line: rgba(255, 255, 255, .29);
-  --nav-rim: rgba(255, 255, 255, .38);
-  --nav-highlight: rgba(255, 255, 255, .17);
-  --nav-shade: rgba(0, 0, 0, .31);
-  --nav-hover: rgba(255, 255, 255, .12);
-  --nav-current-ink: #111;
-  --nav-current-from: #fff;
-  --nav-current-to: #d9d9d9;
-  --nav-current-rim: rgba(255, 255, 255, .85);
+  --nav-ink: var(--p-on);
+  --nav-tint: var(--hg-media-glass);
+  --nav-hover: rgba(80, 80, 80, .88);
+  --nav-selected: var(--p-primary);
+  --nav-selected-ink: var(--p-on-primary);
   display: flex;
   align-items: center;
   gap: 2px;
   padding: 4px;
-  border: 1px solid var(--nav-line);
   border-radius: 999px;
-  background: linear-gradient(150deg, var(--nav-highlight), transparent 58%), var(--nav-solid);
+  background: var(--hg-quiet-button-sheen), var(--nav-tint);
+  box-shadow: var(--hg-quiet-button-rim);
   color: var(--nav-ink);
-  box-shadow: inset 0 1px 0 var(--nav-rim), inset 0 -1px 2px var(--nav-shade),
-    0 5px 14px var(--nav-shade);
+  pointer-events: none;
 }
 
 .theme-light .hg-main-nav {
-  --nav-ink: #202020;
-  --nav-solid: #f4f4f4;
   --nav-tint: rgba(245, 245, 245, .72);
-  --nav-line: rgba(38, 38, 38, .18);
-  --nav-rim: rgba(255, 255, 255, .9);
-  --nav-highlight: rgba(255, 255, 255, .65);
-  --nav-shade: rgba(24, 24, 24, .16);
-  --nav-hover: rgba(20, 20, 20, .09);
-  --nav-current-ink: #fff;
-  --nav-current-from: #535353;
-  --nav-current-to: #262626;
-  --nav-current-rim: rgba(255, 255, 255, .28);
+  --nav-hover: rgba(210, 210, 210, .88);
 }
 
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .hg-main-nav {
-    background: linear-gradient(150deg, var(--nav-highlight), transparent 58%), var(--nav-tint);
-    -webkit-backdrop-filter: blur(20px) saturate(.82);
-    backdrop-filter: blur(20px) saturate(.82);
-  }
+.win-root:not([data-shared-canvas]) .hg-main-nav {
+  --nav-ink: var(--hg-media-on);
+  --nav-tint: var(--hg-media-glass);
+  --nav-hover: rgba(80, 80, 80, .88);
+  --nav-selected: var(--hg-media-on);
+  --nav-selected-ink: #151515;
 }
+
 .hg-main-nav button {
   display: grid;
   place-items: center;
@@ -92,23 +74,27 @@
   border-radius: inherit;
   font-size: 14px;
   font-weight: 550;
+  background: var(--hg-quiet-button-sheen), var(--nav-tint);
+  box-shadow: var(--hg-quiet-button-rim);
   white-space: nowrap;
+  pointer-events: auto;
 }
 .hg-main-nav button[aria-current] {
-  color: var(--nav-current-ink);
-  background: linear-gradient(150deg, var(--nav-current-from), var(--nav-current-to));
-  box-shadow: inset 0 1px 0 var(--nav-current-rim), 0 2px 6px var(--nav-shade);
+  background: var(--nav-selected);
+  color: var(--nav-selected-ink);
+  box-shadow: var(--hg-button-rim);
 }
 @media (hover: hover) {
-  .hg-main-nav button:not([aria-current]):hover { background: var(--nav-hover); }
+  .hg-main-nav button:not([aria-current]):hover { background: var(--hg-quiet-button-sheen), var(--nav-hover); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .hg-main-nav button { transition: transform 160ms cubic-bezier(.23, 1, .32, 1); }
   .hg-main-nav button:active:not(:focus-visible) { transform: scale(.97); }
 }
-.hg-main-nav button:focus-visible {
-  outline: 2px solid var(--nav-ink);
-  outline-offset: 2px;
+.hg-main-nav button:focus-visible,
+[data-desktop-tv][data-input=keyboard] .hg-desktop-nav button:focus {
+  outline: 2px solid var(--hg-focus);
+  outline-offset: 1px;
 }
 .hg-desktop-nav {
   gap: clamp(3px, .55vw, 9px);
@@ -135,21 +121,41 @@
   z-index: 30;
   transform: translateX(-50%);
   gap: 6px;
-  padding: 5px;
 }
 .hg-tabbar button { width: 56px; min-width: 44px; height: 44px; padding: 0; }
 .hg-tabbar svg { width: 22px; height: 22px; }
 
+.win-root[data-mobile-dock] :is(.cinema-home, .refined-search-scroll, .hpp-scroll) {
+  scroll-padding-block-end: var(--hg-mobile-dock-space);
+}
+
+.win-root[data-mobile-dock] :is(.hpp-category-page, .hpp-library-page) > .hpp-scroll {
+  padding-block-end: var(--hg-mobile-dock-space);
+}
+
+.win-root[data-mobile-dock] .refined-mobile.refined-search .refined-search-scroll {
+  padding-block-end: calc(24px + var(--hg-mobile-dock-space));
+}
+
+.win-root[data-mobile-dock] .cinema-settings > .cinema-settings-scroll {
+  padding-block-end: calc(28px + var(--hg-mobile-dock-space));
+  scroll-padding-block-end: var(--hg-mobile-dock-space);
+}
+
 .win-root .win-main { margin: 0; border-radius: 0; }
 
 @media (max-width: 640px) {
-  .win-root .hg-titlebar { height: 78px; align-items: flex-end; padding-bottom: 3px; }
+  .win-root { --hg-titlebar-height: 78px; }
+  .win-root .hg-titlebar { align-items: flex-end; padding-bottom: 3px; }
   .hg-titlebar > .win-caption-buttons { top: 0; }
 }
 @media (prefers-reduced-transparency: reduce) {
-  .hg-main-nav {
-    background: linear-gradient(150deg, var(--nav-highlight), transparent 58%), var(--nav-solid);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+  .win-root .hg-main-nav {
+    --nav-tint: var(--p-s3);
+    --nav-hover: var(--p-s4);
+  }
+  .win-root:not([data-shared-canvas]) .hg-main-nav {
+    --nav-tint: #282828;
+    --nav-hover: #505050;
   }
 }

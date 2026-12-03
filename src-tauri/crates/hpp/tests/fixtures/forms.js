@@ -8,7 +8,10 @@ export default function(hg) {
   const user = () => ({ id: "synthetic-user", name: "虚构观众", avatar: base + "/cover.svg", stats: { 关注: 3 }, ignored: "drop" });
   return {
     media: {
-      getDetail({ id }) { return { id, title: "虚构作品", playlists: [{ id: "main", episodes: [{ id: "one", index: 1 }] }] }; },
+      getDetail({ id }) {
+        if (id === "cloud-one") return { id, title: "云端虚构收藏", episodeCount: 7, playlists: [{ id: "main", episodes: Array.from({length:7}, (_, index) => ({id:`ep:${index+1}`,index:index+1})) }] };
+        return { id, title: "虚构作品", playlists: [{ id: "main", episodes: [{ id: "one", index: 1 }] }] };
+      },
       resolvePlayback() { return { streams: [{ url: base + "/clip.mp4", format: "progressive" }] }; },
     },
     auth: {

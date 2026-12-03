@@ -12,7 +12,7 @@ export async function testPluginSocial({ page, dispatch, root, base, output, rep
     assert(response.ok); return JSON.parse(response.value.message);
   };
   const openDetail = async () => {
-    await rail.getByRole("button", { name: "我的片库", exact: true }).click();
+    await rail.getByRole("button", { name: "我的", exact: true }).click();
     await page.getByRole("navigation",{name:"片库分栏"}).getByRole("button", {name:/^收藏/}).click();
     await page.locator(".hpp-local-entry").filter({ has: page.getByRole("heading", { name: "虚构互动作品", exact: true }) }).getByRole("button", { name: "查看作品", exact: true }).click();
     await playerPanel(page, '详情');
@@ -106,17 +106,18 @@ export async function testPluginSocial({ page, dispatch, root, base, output, rep
   assert(allEvents.some(e => e.method === "interact.follow" && e.args.authorId === "creator:opaque"));
   assert(allEvents.some(e => e.method === "progress.report" && e.args.event === "end" && e.args.episodeId === "ep:two"));
   await page.getByRole("button", { name: "返回", exact: true }).click();
-  await page.getByRole("button", { name: "来自片源", exact: true }).click();
-  const account = page.locator("section.hpp-account").filter({ has: page.getByRole("heading", { name: "虚构评论影院", exact: true }) });
-  await account.getByRole("button", { name: "云端收藏", exact: true }).click();
-  await account.getByLabel("虚构评论影院收藏目录", { exact: true }).selectOption("folder:opaque");
-  await account.getByRole("button", { name: /目录内作品/ }).waitFor();
-  await account.getByRole("button", { name: "云端关注", exact: true }).click();
-  await account.getByText("虚构作者", { exact: true }).waitFor();
-  await account.getByRole("button", { name: "更多关注", exact: true }).click();
-  await account.getByText("第二位作者", { exact: true }).waitFor();
-  await account.getByRole("button", { name: "取消关注 · 虚构作者", exact: true }).click();
-  await account.getByText("虚构作者", { exact: true }).waitFor({ state: "hidden" });
+  assert.equal(await page.getByRole("button", { name: "来自片源", exact: true }).count(), 0);
+  const accountCall = async (method, args = {}) => {
+    const response = await dispatch({action:"call",params:{id:"fixture.social",method,args,requestId:crypto.randomUUID()}});
+    assert(response.ok); return response.value;
+  };
+  const folders = await accountCall("library.listFolders");
+  const folder = await accountCall("library.listMedia", {kind:"favorites",folderId:folders[0].id});
+  assert.equal(folder.items[0].title,"目录内作品");
+  const following = await accountCall("library.listFollowing");
+  assert.equal(following.items[0].name,"虚构作者");
+  assert.equal((await accountCall("library.listFollowing",{cursor:following.next})).items[0].name,"第二位作者");
+  await accountCall("interact.follow", { authorId: following.items[0].id, on: false });
   const libraryEvents = await events();
   assert(libraryEvents.some(e => e.method === "library.listMedia" && e.args.folderId === "folder:opaque"));
   assert(libraryEvents.some(e => e.method === "interact.follow" && e.args.authorId === "creator:opaque" && e.args.on === false));

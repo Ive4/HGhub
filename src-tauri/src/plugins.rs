@@ -77,12 +77,14 @@ pub async fn pick_plugin_files(app: tauri::AppHandle, kind: Option<ImportKind>) 
 
 pub struct PluginHost {
     dir: std::path::PathBuf,
+    cache_dir: std::path::PathBuf,
     ready: tokio::sync::OnceCell<Arc<PluginManager>>,
 }
 impl PluginHost {
-    pub fn new(dir: std::path::PathBuf) -> Self {
+    pub fn new(dir: std::path::PathBuf, cache_dir: std::path::PathBuf) -> Self {
         Self {
             dir,
+            cache_dir,
             ready: Default::default(),
         }
     }
@@ -95,10 +97,15 @@ pub async fn hpp_manage(
     action: String,
     params: Value,
 ) -> Result<Value> {
+    if action == "sync.connection" {
+        return tauri::async_runtime::spawn_blocking(crate::webdav_credentials::load)
+            .await
+            .map_err(|_| hghub_hpp::PluginError::internal("无法读取已保存的 WebDAV 连接"))?;
+    }
     let manager = host
         .ready
         .get_or_try_init(|| async {
-            let manager = PluginManager::open(host.dir.clone())?
+            let manager = PluginManager::with_cache_dir(host.dir.clone(), host.cache_dir.clone(), None)?
                 .with_document_reader(Arc::new(PickedDocuments(app.clone())));
             #[cfg(target_os = "windows")]
             let manager = match crate::windows_login::WindowsLogin::detect() {
@@ -118,5 +125,14 @@ pub async fn hpp_manage(
             Ok::<_, hghub_hpp::PluginError>(Arc::new(manager))
         })
         .await?;
+    if action == "sync.test" {
+        hghub_hpp::ipc::dispatch(manager, action, params.clone()).await?;
+        let saved = tauri::async_runtime::spawn_blocking(move || {
+            crate::webdav_credentials::save(params).is_ok()
+        })
+        .await
+        .unwrap_or(false);
+        return Ok(serde_json::json!({ "saved": saved }));
+    }
     hghub_hpp::ipc::dispatch(manager, action, params).await
 }

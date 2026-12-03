@@ -1,16 +1,16 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useStore, type Tab } from "../store";
-import { IPin, IClose, IGrid, IHome, ILibrary, IMinus, IRestore, ISearch, ISettings, ISquare } from "../icons";
+import { IPin, IClose, IGrid, IHome, IUser, IMinus, IRestore, ISearch, ISettings, ISquare } from "../icons";
 
 const appWindow = () => getCurrentWindow();
 
 export function PlaybackWindowActions() {
-  const { platform } = useStore();
+  const { platform, desktopTvMode } = useStore();
   const [pinned, setPinned] = useState(false), [pending, setPending] = useState(false), [error, setError] = useState("");
   useEffect(() => { let live = true; void appWindow().isAlwaysOnTop().then(v => { if(live) setPinned(v); }).catch(()=>{}); return()=>{live=false;}; }, []);
   const togglePin = async () => { setPending(true); setError(""); try { await appWindow().setAlwaysOnTop(!pinned); setPinned(!pinned); } catch { setError("窗口置顶设置失败，请重试"); } finally { setPending(false); } };
-  return <div className="win-caption-buttons hg-watch-window-actions">
+  return <div className="win-caption-buttons hg-watch-window-actions" data-tv-local={desktopTvMode || undefined}>
     {error&&<span role="status" className="hg-window-error">{error}</span>}
     <button aria-label={pinned?"取消窗口置顶":"窗口置顶"} aria-pressed={pinned} disabled={pending} onClick={()=>void togglePin()}><IPin size={17}/></button>
     {platform !== "macos" && <>
@@ -21,7 +21,7 @@ export function PlaybackWindowActions() {
 }
 
 export function DesktopTitleBar() {
-  const { tab, stack, theater, platform } = useStore();
+  const { tab, stack, theater, platform, desktopTvMode } = useStore();
   const overVideo = tab === "home" && !stack.length;
   const [maxed, setMaxed] = useState(false);
   /* macOS 原生全屏：红绿灯被系统隐藏，标题栏左侧 84px 让位要收回（见 index.css） */
@@ -45,7 +45,7 @@ export function DesktopTitleBar() {
       {!theater && <MainNavigation/>}
       {/* macOS 用系统自带的红绿灯（titleBarStyle: Overlay），不画自绘按钮 */}
       {platform !== "macos" && (
-        <div className="win-caption-buttons">
+        <div className="win-caption-buttons" data-tv-local={desktopTvMode || undefined}>
           <button aria-label="最小化" onClick={() => appWindow().minimize().catch(() => {})}><IMinus size={15} strokeWidth={1.5} /></button>
           <button aria-label={maxed ? "还原" : "最大化"} onClick={() => appWindow().toggleMaximize().catch(() => {})}>
             {maxed ? <IRestore size={14} strokeWidth={1.5} /> : <ISquare size={14} strokeWidth={1.5} />}
@@ -61,11 +61,13 @@ const destinations: { key: Tab | "settings"; label: string; Icon: typeof IHome }
   { key: "home", label: "首页", Icon: IHome },
   { key: "search", label: "搜索", Icon: ISearch },
   { key: "category", label: "分类", Icon: IGrid },
-  { key: "profile", label: "我的片库", Icon: ILibrary },
+  { key: "profile", label: "我的", Icon: IUser },
   { key: "settings", label: "设置", Icon: ISettings },
 ];
 
-export function MainNavigation({ mobile = false, tv = false, onManage }: { mobile?: boolean; tv?: boolean; onManage?: () => void }) {
+export function MainNavigation({ mobile = false, tv = false, onManage }: {
+  mobile?: boolean; tv?: boolean; onManage?: () => void;
+}) {
   const { tab, stack, setTab, openSettings } = useStore();
   const active = stack.some(page => page.kind === "settings") ? "settings" : tab;
   return <nav aria-label="主导航" className={tv ? "hg-tv-nav" : mobile ? "hg-main-nav hg-tabbar" : "hg-main-nav hg-desktop-nav"}>
@@ -73,7 +75,7 @@ export function MainNavigation({ mobile = false, tv = false, onManage }: { mobil
       <button key={key} aria-label={label} title={label}
         aria-current={active === key ? "page" : undefined}
         onClick={() => key === "settings" ? openSettings() : setTab(key)}>
-        {tv ? (key === "profile" ? "片库" : label) : <Icon size={21} aria-hidden="true"/>}
+        {tv ? label : <Icon size={21} aria-hidden="true"/>}
       </button>
     )}
     {tv && <><button onClick={onManage}>插件中心</button><button aria-label="设置" onClick={openSettings}><ISettings size={20}/></button></>}

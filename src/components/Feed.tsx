@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setMobileOrientation } from "../orientation";
-import { isMobile, isTv } from "../environment";
+import { isMobile } from "../environment";
 import { fmtTime } from "../format";
 import { useStore } from "../store";
 import { PlaybackWindowActions } from "./DesktopChrome";
@@ -10,6 +10,7 @@ import VideoSurface, { type VideoHandle } from "./VideoSurface";
 import PlayerControls from "./PlayerControls";
 import PlaybackLock from "./PlaybackLock";
 import { registerBackHandler } from "../back";
+import { registerRemotePlayback, type PlaybackHandler } from "../remote/tvActions";
 import { useVerticalSwipe } from './useVerticalSwipe';
 import type { PreparedMedia } from "../plugins/client";
 import { IMore, IHeart, IHeartF, IPip, IBack, IBoltF, IChevR, IChevronDown, IClose, ICommentF, ICompress, IExpand, IList, ILockF, IPauseF, IPlayF, ISettings, IVol, IVolMute } from "../icons";
@@ -23,6 +24,7 @@ export interface FeedPresentation {
   episodeLabel?: string; qualityLabel?: string; episodeCount?: number; favorite?: boolean; onFavorite?: () => void;
   panels?: Partial<Record<PlayerPanel, ReactNode>>; social?: ReactNode;
   onPanelChange?: (panel: PlayerPanel) => void;
+  onRemoteSources?: () => void;
   onBack?: () => void; onNext?: () => void; onPrevious?: () => void; onNextEpisode?: () => void; onPreviousEpisode?: () => void;
   queueIndex?: number; total?: number;
   previousPreview?: { title: string; poster?: string }; nextPreview?: { title: string; poster?: string };
@@ -37,8 +39,8 @@ export interface FeedProps extends FeedPresentation {
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
 export default function Feed({media, position, active=true, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting,
  title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
- playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
-  const store=useStore(), {muted,setMuted,volume,setVolume}=store;
+ playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
+  const store=useStore(), {muted,setMuted,volume,setVolume,isTv,desktopTvMode}=store;
   const activeRef = useRef(active); activeRef.current = active;
   const isDesktop=!isMobile, preview=mode!=="full";
 const isTouch = isMobile && !isTv;
@@ -63,6 +65,45 @@ const isTouch = isMobile && !isTv;
   const [err, setErr] = useState("");
   /* 取播放地址失败后手动重试：递增即重新触发拉取 */
   const [panel, setPanel] = useState<SurfacePanel | null>(null);
+  const remotePlayback = useRef<PlaybackHandler>(() => "电视当前没有可操作的播放器。");
+  useEffect(() => {
+    remotePlayback.current = async (action) => {
+      const video = videoRef.current;
+      const element = video?.el();
+      if (!video || !element || element.readyState === 0) return "电视当前没有可操作的视频。";
+      switch (action.kind) {
+        case "pause":
+          video.pause();
+          return "电视已暂停。";
+        case "resume":
+          try { await element.play(); }
+          catch { return "电视未能继续播放。"; }
+          return "电视已继续播放。";
+        case "seek":
+          if (element.seekable.length === 0 || !Number.isFinite(element.duration)) return "当前视频不可调整进度。";
+          video.seek(element.currentTime + action.seconds);
+          return "已调整电视播放进度。";
+        case "episode": {
+          const change = action.direction === "next" ? onNextEpisode : onPreviousEpisode;
+          if (!change || panel) return "当前无法切换分集。";
+          change();
+          return "已请求切换分集。";
+        }
+        case "episodes":
+          if (!panels.episodes) return "当前视频没有选集。";
+          setPanel("episodes");
+          return "电视已打开选集。";
+        case "sources":
+          if (!onRemoteSources) return "当前视频没有换源入口。";
+          setPanel(null);
+          onRemoteSources();
+          return "电视已打开换源。";
+      }
+    };
+  });
+  useEffect(() => {
+    if ((isTv || desktopTvMode) && active && media) return registerRemotePlayback(action => remotePlayback.current(action));
+  }, [active, media, isTv, desktopTvMode]);
   const panelTitle = useId();
   useEffect(() => { if (panel && panel !== "more") onPanelChange?.(panel); }, [panel, onPanelChange]);
   const resumeAfterOverlay = useRef(false);
@@ -459,7 +500,7 @@ const isTouch = isMobile && !isTv;
     if (!active || controlsLocked) onUp(undefined, true);
     // Cancel pending gestures when the page is hidden or controls are locked.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, controlsLocked]);
+  }, [active, controlsLocked, isTv]);
 
   useEffect(() => () => {
     if (gesture.current?.timer) window.clearTimeout(gesture.current.timer);
@@ -648,7 +689,7 @@ const isTouch = isMobile && !isTv;
                         if (speedLock) { setSpeedLock(false); toast("已解除倍速锁定", "info"); }
                         else if (rate !== 1 && !holdSpeed) setRate(1);
                       }}
-                      className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3.5 h-8 rounded-full backdrop-blur-md text-[12px] font-bold elev-2 pressable ${speedLock ? "bg-primary text-on-primary" : "hg-chip hg-gold"}`}
+                      className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3.5 h-8 rounded-full backdrop-blur-md text-[12px] font-bold elev-2 pressable ${speedLock ? "hg-media-glass-action" : "hg-chip hg-gold"}`}
                       style={{ top: vpLandscape ? 14 : "calc(var(--sat, 0px) + 54px)" }}>
                       <IBoltF size={13} />
                       {effRate}x {speedLock ? "已锁定 · 点按解除" : holdSpeed ? "倍速中 · 松开恢复" : "倍速"}
@@ -656,7 +697,7 @@ const isTouch = isMobile && !isTv;
                   )}
                   {!isDesktop && holdSpeed && (
                     <div
-                      className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-4 h-10 rounded-xl backdrop-blur-md elev-2 transition-all duration-200 ${lockArmed ? "bg-primary text-on-primary scale-110" : "hg-chip-strong hg-ink-2"}`}
+                      className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-4 h-10 rounded-xl backdrop-blur-md elev-2 transition-all duration-200 ${lockArmed ? "hg-media-glass-action scale-110" : "hg-chip-strong hg-ink-2"}`}
                       style={{ top: "38%" }}>
                       <ILockF size={16} />
                       <span className="text-[12.5px] font-bold">{lockArmed ? "松开锁定 2.0x" : "上滑到此锁定倍速"}</span>
@@ -715,7 +756,7 @@ const isTouch = isMobile && !isTv;
                             const idx = seq.indexOf(rate);
                             setRate(seq[(idx + 1) % seq.length]);
                           }}
-                          className={`ml-auto shrink-0 flex items-center gap-1 px-2.5 h-8 rounded-full text-[12px] font-bold pressable ${effRate !== 1 ? "bg-primary text-on-primary" : "hg-chip hg-ink-2"}`}>
+                          className={`ml-auto shrink-0 flex items-center gap-1 px-2.5 h-8 rounded-full text-[12px] font-bold pressable ${effRate !== 1 ? "hg-media-glass-action" : "hg-chip hg-ink-2"}`}>
                           <IBoltF size={12} />{effRate}x
                         </button>
                         <span className="shrink-0 text-[11.5px] hg-ink-4 tabular-nums">{fmtTime(duration)}</span>
@@ -829,6 +870,7 @@ const isTouch = isMobile && !isTv;
       {/* 桌面控制条 */}
       {!preview && (isDesktop || (!fs && !clean)) && (
         <PlayerControls
+          isTv={isTv}
           paused={paused} time={time} duration={duration} buffered={buffered} rate={rate}
           muted={muted} volume={volume} theater={theater} fullscreen={fullscreen}
           visible={active && (!isDesktop || !idle || paused || !!panel)}
@@ -851,7 +893,7 @@ const isTouch = isMobile && !isTv;
         />
       )}
 
-      {isTv ? panel && active && <aside className="hg-tv-player-panel" role="dialog" aria-modal="true" aria-labelledby={panelTitle}>{panelContent}</aside> : isDesktop ? <aside aria-labelledby={panel ? panelTitle : undefined} aria-hidden={!panel} className={`desktop-dock-panel ${panel ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></aside> : <Sheet open={!!panel && active} z="z-[60]" onClose={() => setPanel(null)}><div role="dialog" aria-modal="true" aria-labelledby={panelTitle} aria-hidden={!panel} className="hg-player-sheet flex flex-col">{panelContent}</div></Sheet>}
+      {isTv ? panel && active && <aside className="hg-tv-player-panel" role="dialog" aria-modal="true" aria-labelledby={panelTitle}>{panelContent}</aside> : isDesktop ? <aside aria-labelledby={panel ? panelTitle : undefined} aria-hidden={!panel} data-tv-modal={desktopTvMode && panel ? true : undefined} className={`desktop-dock-panel ${panel ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></aside> : <Sheet open={!!panel && active} z="z-[60]" onClose={() => setPanel(null)}><div role="dialog" aria-modal="true" aria-labelledby={panelTitle} aria-hidden={!panel} className="hg-player-sheet flex flex-col">{panelContent}</div></Sheet>}
       </div>
       {hint&&<div role="status" className="absolute top-1/3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-black/70 text-white text-xs pointer-events-none">{hint}</div>}
       {controlsLocked && <PlaybackLock active={active} onUnlock={() => { setControlsLocked(false); wake(); }} />}

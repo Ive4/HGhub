@@ -1,15 +1,30 @@
 use crate::error::{PluginError, Result};
+use aes_gcm::{
+    aead::{Aead, Payload},
+    Aes256Gcm, KeyInit, Nonce,
+};
+use flate2::{bufread::GzDecoder, write::GzEncoder, Compression};
+use rand::{rngs::OsRng, RngCore};
 use reqwest::header::{
     HeaderValue, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_MATCH, IF_NONE_MATCH,
 };
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde::Deserialize;
+use std::borrow::Cow;
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use url::{Host, Url};
 
 const FILE_NAME: &str = "hghub-plugin-config.json";
-pub(crate) const MAX_BUNDLE_BYTES: usize = 4 * 1024 * 1024;
+const NUTSTORE_HOST: &str = "dav.jianguoyun.com";
+const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
+// Gzip may slightly expand an incompressible backup.
+const MAX_TRANSFER_BYTES: usize = MAX_BUNDLE_BYTES + 64 * 1024;
+const BACKUP_MAGIC: &[u8] = b"HGHUBBK\x01";
+const SALT_BYTES: usize = 16;
+const NONCE_BYTES: usize = 12;
+const HEADER_BYTES: usize = BACKUP_MAGIC.len() + SALT_BYTES + NONCE_BYTES;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,18 +172,18 @@ impl WebDav {
         }
         if response
             .content_length()
-            .is_some_and(|length| length > MAX_BUNDLE_BYTES as u64)
+            .is_some_and(|length| length > MAX_TRANSFER_BYTES as u64)
         {
             return Err(size_error());
         }
         let mut etags = response.headers().get_all(ETAG).into_iter();
         let etag = etags
             .next()
-            .filter(|etag| is_strong_etag(etag) && etags.next().is_none())
+            .filter(|etag| self.accepts_if_match(etag) && etags.next().is_none())
             .cloned();
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-            if chunk.len() > MAX_BUNDLE_BYTES - body.len() {
+            if chunk.len() > MAX_TRANSFER_BYTES - body.len() {
                 return Err(size_error());
             }
             body.extend_from_slice(&chunk);
@@ -177,14 +192,19 @@ impl WebDav {
     }
 
     pub(crate) async fn write(&self, body: Vec<u8>, etag: Option<&HeaderValue>) -> Result<()> {
-        if body.len() > MAX_BUNDLE_BYTES {
+        if body.len() > MAX_TRANSFER_BYTES {
             return Err(size_error());
         }
+        let content_type = if is_encrypted_backup(&body) {
+            "application/octet-stream"
+        } else {
+            "application/gzip"
+        };
         let request = self
             .request(Method::PUT, &self.file)
-            .header(CONTENT_TYPE, "application/json");
+            .header(CONTENT_TYPE, content_type);
         let request = match etag {
-            Some(etag) if is_strong_etag(etag) => request.header(IF_MATCH, etag.clone()),
+            Some(etag) if self.accepts_if_match(etag) => request.header(IF_MATCH, etag.clone()),
             Some(_) => {
                 return Err(PluginError::new(
                     "WEBDAV_ETAG",
@@ -204,6 +224,22 @@ impl WebDav {
         }
     }
 
+    fn accepts_if_match(&self, etag: &HeaderValue) -> bool {
+        match etag.as_bytes() {
+            [b'"', bytes @ .., b'"'] => bytes
+                .iter()
+                .all(|&byte| matches!(byte, b'!' | b'#'..=b'~' | 0x80..=0xff)),
+            // Nutstore compares unquoted tags verbatim in If-Match.
+            bytes if self.file.host_str() == Some(NUTSTORE_HOST) => {
+                !bytes.is_empty()
+                    && bytes.iter().all(|&byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+            }
+            _ => false,
+        }
+    }
+
     fn request(&self, method: Method, url: &Url) -> RequestBuilder {
         let request = self
             .client
@@ -217,13 +253,102 @@ impl WebDav {
     }
 }
 
-fn is_strong_etag(value: &HeaderValue) -> bool {
-    match value.as_bytes() {
-        [b'"', bytes @ .., b'"'] => bytes
-            .iter()
-            .all(|&byte| matches!(byte, b'!' | b'#'..=b'~' | 0x80..=0xff)),
-        _ => false,
+fn backup_cipher(password: &str, salt: &[u8]) -> Result<Aes256Gcm> {
+    let mut key = [0u8; 32];
+    // The derivation parameters are part of the versioned backup format.
+    let params =
+        argon2::Params::new(19 * 1024, 2, 1, Some(key.len())).expect("valid backup KDF parameters");
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .map_err(|_| PluginError::internal("无法派生 WebDAV 备份密钥"))?;
+    Ok(Aes256Gcm::new_from_slice(&key).expect("AES-256 requires a 32-byte key"))
+}
+
+pub(crate) fn is_encrypted_backup(body: &[u8]) -> bool {
+    body.starts_with(BACKUP_MAGIC)
+}
+
+pub(crate) async fn encode_backup(body: Vec<u8>, password: String) -> Result<Vec<u8>> {
+    if body.len() > MAX_BUNDLE_BYTES {
+        return Err(size_error());
     }
+    tokio::task::spawn_blocking(move || {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&body)?;
+        let compressed = encoder.finish()?;
+        if password.is_empty() {
+            return Ok(compressed);
+        }
+        let mut output = BACKUP_MAGIC.to_vec();
+        let mut random = [0u8; SALT_BYTES + NONCE_BYTES];
+        OsRng
+            .try_fill_bytes(&mut random)
+            .map_err(|_| PluginError::internal("无法生成 WebDAV 备份密钥参数"))?;
+        output.extend_from_slice(&random);
+        let (salt, nonce) = random.split_at(SALT_BYTES);
+        let encrypted = backup_cipher(&password, salt)?
+            .encrypt(
+                Nonce::from_slice(nonce),
+                Payload {
+                    msg: &compressed,
+                    aad: &output,
+                },
+            )
+            .map_err(|_| PluginError::internal("无法加密 WebDAV 备份"))?;
+        output.extend_from_slice(&encrypted);
+        Ok(output)
+    })
+    .await
+    .map_err(|_| PluginError::internal("无法编码 WebDAV 备份"))?
+}
+
+pub(crate) fn decode_backup<'a>(body: &'a [u8], password: &str) -> Result<Cow<'a, [u8]>> {
+    if is_encrypted_backup(body) {
+        let (header, ciphertext) = body
+            .split_at_checked(HEADER_BYTES)
+            .ok_or_else(|| PluginError::invalid("WebDAV 加密备份已损坏"))?;
+        if password.is_empty() {
+            return Err(PluginError::new("WEBDAV_BACKUP_PASSWORD", "请输入备份密码"));
+        }
+        let (salt, nonce) = header[BACKUP_MAGIC.len()..].split_at(SALT_BYTES);
+        let compressed = backup_cipher(password, salt)?
+            .decrypt(
+                Nonce::from_slice(nonce),
+                Payload {
+                    msg: ciphertext,
+                    aad: header,
+                },
+            )
+            .map_err(|_| {
+                PluginError::new("WEBDAV_BACKUP_PASSWORD", "备份密码不正确，或备份文件已损坏")
+            })?;
+        return decode_gzip(&compressed).map(Cow::Owned);
+    }
+    if !body.starts_with(&[0x1f, 0x8b]) {
+        return if body.len() <= MAX_BUNDLE_BYTES {
+            Ok(Cow::Borrowed(body))
+        } else {
+            Err(size_error())
+        };
+    }
+    decode_gzip(body).map(Cow::Owned)
+}
+
+fn decode_gzip(body: &[u8]) -> Result<Vec<u8>> {
+    let mut decoder = GzDecoder::new(body);
+    let mut decoded = Vec::new();
+    decoder
+        .by_ref()
+        .take(MAX_BUNDLE_BYTES as u64 + 1)
+        .read_to_end(&mut decoded)
+        .map_err(|_| PluginError::invalid("WebDAV 压缩备份已损坏"))?;
+    if decoded.len() > MAX_BUNDLE_BYTES {
+        return Err(size_error());
+    }
+    if !decoder.get_ref().is_empty() {
+        return Err(PluginError::invalid("WebDAV 压缩备份包含多余数据"));
+    }
+    Ok(decoded)
 }
 
 fn status_error(action: &str, status: StatusCode) -> PluginError {
@@ -250,7 +375,7 @@ fn network_error(error: reqwest::Error) -> PluginError {
 }
 
 fn size_error() -> PluginError {
-    PluginError::new("WEBDAV_SIZE", "WebDAV 配置文件超过 4 MiB")
+    PluginError::new("WEBDAV_SIZE", "WebDAV 备份超过 64 MiB 上限")
 }
 
 #[cfg(test)]
@@ -273,6 +398,19 @@ mod tests {
 
     #[tokio::test]
     async fn creates_and_overwrites_only_the_previewed_remote_version() {
+        check_conditional_upload(None, "\"hghub\"", "\"other-device\"").await;
+    }
+
+    #[tokio::test]
+    async fn overwrites_nutstore_backups_with_unquoted_versions() {
+        check_conditional_upload(Some("dav.jianguoyun.com"), "hghub", "other-device").await;
+    }
+
+    async fn check_conditional_upload(
+        hostname: Option<&str>,
+        initial_tag: &'static str,
+        changed_tag: &'static str,
+    ) {
         let remote = Arc::new(Mutex::new(None::<(&str, Vec<u8>)>));
         let directory_exists = Arc::new(AtomicBool::new(false));
         let (url, server) = serve(Router::new().fallback({
@@ -311,7 +449,7 @@ mod tests {
                             }
                         }
                         Method::PUT => {
-                            assert_eq!(parts.headers[CONTENT_TYPE], "application/json");
+                            assert_eq!(parts.headers[CONTENT_TYPE], "application/gzip");
                             let status = if let Some((tag, _)) = remote.as_ref() {
                                 if parts.headers[IF_MATCH] != *tag {
                                     return StatusCode::PRECONDITION_FAILED.into_response();
@@ -321,7 +459,7 @@ mod tests {
                                 assert_eq!(parts.headers[IF_NONE_MATCH], "*");
                                 StatusCode::CREATED
                             };
-                            *remote = Some(("\"hghub\"", body.to_vec()));
+                            *remote = Some((initial_tag, body.to_vec()));
                             status.into_response()
                         }
                         other => panic!("Unexpected WebDAV method: {other}"),
@@ -330,40 +468,79 @@ mod tests {
             }
         }))
         .await;
-        let dav = WebDav::new(Connection {
+        let mut dav = WebDav::new(Connection {
             url: format!("{url}/dav%20folder"),
             username: "backup".into(),
             password: "secret".into(),
         })
         .unwrap();
+        if let Some(hostname) = hostname {
+            let address = url.strip_prefix("http://").unwrap().parse().unwrap();
+            dav.directory.set_host(Some(hostname)).unwrap();
+            dav.file.set_host(Some(hostname)).unwrap();
+            dav.client = Client::builder()
+                .no_proxy()
+                .resolve(hostname, address)
+                .build()
+                .unwrap();
+        }
 
         assert_eq!(dav.test(false).await.unwrap_err().code, "WEBDAV_HTTP");
         dav.test(true).await.unwrap();
         dav.test(true).await.unwrap();
         assert!(dav.read().await.unwrap().is_none());
-        dav.write(br#"{"title":"initial"}"#.to_vec(), None)
+        let initial = encode_backup(br#"{"title":"initial"}"#.to_vec(), String::new())
             .await
             .unwrap();
+        dav.write(initial, None).await.unwrap();
         let preview = dav.read().await.unwrap().unwrap();
-        assert_eq!(preview.body, br#"{"title":"initial"}"#);
-        assert_eq!(preview.etag.as_ref().unwrap(), "\"hghub\"");
+        assert_eq!(
+            decode_backup(&preview.body, "").unwrap().as_ref(),
+            br#"{"title":"initial"}"#
+        );
+        assert_eq!(preview.etag.as_ref().unwrap(), initial_tag);
 
-        *remote.lock().unwrap() = Some(("\"other-device\"", br#"{"title":"theirs"}"#.to_vec()));
-        let error = dav
-            .write(br#"{"title":"mine"}"#.to_vec(), preview.etag.as_ref())
+        *remote.lock().unwrap() = Some((changed_tag, br#"{"title":"theirs"}"#.to_vec()));
+        let mine = encode_backup(br#"{"title":"mine"}"#.to_vec(), String::new())
             .await
-            .unwrap_err();
+            .unwrap();
+        let error = dav.write(mine, preview.etag.as_ref()).await.unwrap_err();
         assert_eq!(error.code, "WEBDAV_CONFLICT");
         let latest = dav.read().await.unwrap().unwrap();
         assert_eq!(latest.body, br#"{"title":"theirs"}"#);
-        dav.write(br#"{"title":"agreed"}"#.to_vec(), latest.etag.as_ref())
+        let agreed = encode_backup(br#"{"title":"agreed"}"#.to_vec(), String::new())
             .await
             .unwrap();
+        dav.write(agreed, latest.etag.as_ref()).await.unwrap();
         assert_eq!(
-            dav.read().await.unwrap().unwrap().body,
+            decode_backup(&dav.read().await.unwrap().unwrap().body, "")
+                .unwrap()
+                .as_ref(),
             br#"{"title":"agreed"}"#
         );
+        for invalid in ["*", "W/\"weak\"", "one,two", ""] {
+            *remote.lock().unwrap() = Some((invalid, b"{}".to_vec()));
+            assert!(dav.read().await.unwrap().unwrap().etag.is_none());
+        }
+        if hostname.is_none() {
+            *remote.lock().unwrap() = Some(("unquoted", b"{}".to_vec()));
+            assert!(dav.read().await.unwrap().unwrap().etag.is_none());
+        }
         server.abort();
+    }
+
+    #[test]
+    fn rejects_corrupted_and_oversized_gzip_backups() {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder
+            .write_all(&vec![b' '; MAX_BUNDLE_BYTES + 1])
+            .unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert_eq!(
+            decode_backup(&compressed, "").unwrap_err().code,
+            "WEBDAV_SIZE"
+        );
+        assert!(decode_backup(&compressed[..16], "").is_err());
     }
 
     #[tokio::test]
@@ -411,8 +588,8 @@ mod tests {
             match request.uri().path() {
                 "/weak/hghub-plugin-config.json" => ([(ETAG, "W/\"one\"")], "{}").into_response(),
                 "/large/hghub-plugin-config.json" => {
-                    let chunks =
-                        (0..5).map(|_| Ok::<_, std::convert::Infallible>(vec![b' '; 1024 * 1024]));
+                    let chunks = (0..=MAX_TRANSFER_BYTES / (1024 * 1024))
+                        .map(|_| Ok::<_, std::convert::Infallible>(vec![b' '; 1024 * 1024]));
                     Body::from_stream(futures_util::stream::iter(chunks)).into_response()
                 }
                 path => panic!("Unexpected request to {path}"),

@@ -1,0 +1,52 @@
+.cache-settings {
+  color: var(--p-on);
+  padding: 20px;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.cache-settings-page {
+  max-width: 730px;
+  margin-inline: auto;
+}
+
+.cache-settings header,
+.cache-settings-summary,
+.cache-settings-actions,
+.cache-limit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cache-settings header h1 { font-size: 20px; font-weight: 650; }
+.cache-settings-summary { justify-content: space-between; margin: 14px 0 8px; }
+.cache-settings-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 13px;
+}
+
+.cache-settings-row + .cache-settings-row { border-top: 1px solid var(--p-s3); }
+.cache-settings-managed .cache-settings-row { grid-template-columns: 1fr auto; }
+.cache-settings-row h2 { font-size: 14px; font-weight: 650; }
+.cache-settings-row p,
+.cache-settings-hint { color: var(--p-mut); font-size: 12px; margin-top: 4px; }
+.cache-settings-hint { margin-block: 10px; }
+.cache-limit input {
+  width: 74px;
+  padding: 6px 8px;
+  color: var(--p-on);
+  background: var(--p-s2);
+  border: 1px solid var(--p-s4);
+  border-radius: 6px;
+}
+
+.cache-settings-error { color: var(--p-danger); }
+
+@media (max-width: 480px) {
+  .cache-settings-row { grid-template-columns: 1fr auto; }
+  .cache-settings-list .cache-settings-row > div:first-child { grid-column: 1 / -1; }
+}

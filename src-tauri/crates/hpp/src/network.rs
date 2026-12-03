@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex, Weak},
+    sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -68,17 +68,34 @@ pub struct Network {
     hosts: Mutex<HashMap<String, Weak<tokio::sync::Semaphore>>>,
     inflight: Mutex<HashMap<String, Arc<api::Flight>>>,
     rate: Mutex<(f64, Instant)>,
-    cache: Mutex<HashMap<String, CachedResponse>>,
+    cache: Mutex<ResponseCache>,
+    private_requests: AtomicU64,
     clients: tokio::sync::Mutex<HashMap<String, (Instant, reqwest::Client)>>,
     pub cooldown: Arc<Mutex<HashMap<String, Instant>>>,
 }
 #[derive(Clone)]
 struct RedactedSetCookie;
+#[derive(Clone)]
+struct CredentialedResponse;
 
+#[derive(Clone)]
 struct CachedResponse {
-    value: Transfer,
-    expires: Instant,
-    bytes: usize,
+    response: Arc<api::BufferedResponse>,
+    metadata: crate::disk_cache::Metadata,
+    used: Instant,
+}
+
+#[derive(Default)]
+struct ResponseCache {
+    entries: HashMap<String, CachedResponse>,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum HttpCacheMode {
+    Default,
+    Revalidate,
+    Bypass,
 }
 impl Network {
     pub fn new(
@@ -116,7 +133,8 @@ impl Network {
             hosts: Default::default(),
             inflight: Default::default(),
             rate: Mutex::new((15.0, Instant::now())),
-            cache: Mutex::new(HashMap::new()),
+            cache: Default::default(),
+            private_requests: AtomicU64::new(0),
             clients: Default::default(),
             cooldown,
         })
@@ -452,6 +470,54 @@ impl Network {
         queue: Queue,
         cancel: &CancellationToken,
     ) -> Result<Response> {
+        self.request_with_validator(raw, method, headers, body, cookies, follow, queue, cancel, None).await
+    }
+
+    pub(crate) fn cache_target(&self, raw: &str, headers: &HeaderMap) -> Option<Url> {
+        self.cache_target_for(raw, headers, false)
+    }
+
+    pub(crate) fn cache_target_for(&self, raw: &str, headers: &HeaderMap, artwork: bool) -> Option<Url> {
+        let target = self.target(raw).ok()?;
+        let (session, cookies) = self.request_cookies(&target, true);
+        if (target.query().is_some() && !(artwork && public_artwork_query(&target)))
+            || target.fragment().is_some() || session.is_some() || !cookies.is_empty()
+            || headers.keys().any(|name| !matches!(name.as_str(),
+                "accept" | "accept-encoding" | "accept-language" | "origin" | "referer" | "user-agent"))
+        {
+            return None;
+        }
+        Some(target)
+    }
+
+    pub(crate) fn public_catalog(&self) -> bool {
+        let jar = self.jar.lock().unwrap();
+        jar.len() == 0 && jar.web_logins.is_empty()
+            && self.meta.default_headers.keys().all(|name| is_public_header(&name.to_ascii_lowercase()))
+    }
+
+    pub(crate) fn private_requests(&self) -> u64 {
+        self.private_requests.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn cacheable_response(response: &Response, target: &Url) -> bool {
+        response.url() == target
+            && response.extensions().get::<CredentialedResponse>().is_none()
+            && response.extensions().get::<RedactedSetCookie>().is_none()
+    }
+
+    pub(crate) async fn request_with_validator(
+        &self,
+        raw: &str,
+        method: Method,
+        headers: HeaderMap,
+        body: Option<Vec<u8>>,
+        cookies: bool,
+        follow: bool,
+        queue: Queue,
+        cancel: &CancellationToken,
+        validator: Option<(&str, reqwest::header::HeaderValue)>,
+    ) -> Result<Response> {
         let mut target = self.target(raw)?;
         let initial = target.origin();
         let mut explicit = headers;
@@ -460,13 +526,18 @@ impl Network {
                 explicit.remove("authorization");
                 explicit.remove("cookie");
             }
-            let outgoing = self.outgoing(
+            let mut outgoing = self.outgoing(
                 target.clone(),
                 method.clone(),
                 explicit.clone(),
                 body.clone(),
                 cookies,
             )?;
+            if hop == 0 {
+                if let Some((name, value)) = validator.as_ref() {
+                    outgoing.add_cache_validator(name, value.clone());
+                }
+            }
             let response = self.send(outgoing, queue, cancel).await?;
             if let Some(next) =
                 self.redirect(&target, response.status(), response.headers(), follow, hop)?
@@ -478,162 +549,177 @@ impl Network {
         }
         unreachable!("redirect rejects a sixth hop")
     }
-    pub async fn fetch(
+    pub(crate) async fn fetch(
         self: &Arc<Self>,
         p: Transfer,
         cancel: CancellationToken,
+        mode: HttpCacheMode,
     ) -> Result<Transfer> {
+        use crate::disk_cache::Metadata;
+
         let v = p.json();
         let effective = headers(&v["headers"])?;
+        let mut target = self.target(v["url"].as_str()
+            .ok_or_else(|| PluginError::invalid("缺少请求 URL"))?)?;
+        target.set_fragment(None);
+        if let Some(query) = v["query"].as_object().filter(|query| !query.is_empty()) {
+            let mut pairs = target.query_pairs_mut();
+            for (key, value) in query {
+                pairs.append_pair(key, &value.as_str().map(String::from).unwrap_or_else(|| value.to_string()));
+            }
+        }
         let method = v["method"].as_str().unwrap_or("GET");
+        let credentials = v["credentials"] != "omit";
         let retries = v["retry"].as_u64().unwrap_or(0).min(2);
-        let eligible = method == "GET"
-            && v["credentials"] == "omit"
-            && !effective.contains_key("authorization")
-            && !effective.contains_key("cookie")
-            && v["cache"].is_object();
-        let ttl = v["cache"]["ttlSec"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .clamp(0.0, 86400.0);
-        let stale = v["cache"]["staleIfErrorSec"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .clamp(0.0, 604800.0);
-        let mut key = v.clone();
-        if let Some(o) = key.as_object_mut() {
-            for k in ["cache", "retry", "timeoutMs"] {
-                o.remove(k);
-            }
-            o.insert(
-                "headers".into(),
-                json!(effective
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), v.to_str().unwrap_or("")))
-                    .collect::<std::collections::BTreeMap<_, _>>()),
-            );
+        let ttl_ms = (v["cache"]["ttlSec"].as_f64().unwrap_or(60.0).clamp(0.0, 86400.0) * 1000.0) as u64;
+        let stale_ms = (v["cache"]["staleIfErrorSec"].as_f64().unwrap_or(0.0).clamp(0.0, 604800.0) * 1000.0) as u64;
+        let controls: Vec<_> = effective.get_all("cache-control").iter()
+            .filter_map(|value| value.to_str().ok()).flat_map(|s| s.split(','))
+            .map(|s| s.trim().to_ascii_lowercase()).collect();
+        let credentialed = || {
+            let (login, cookies) = self.request_cookies(&target, credentials);
+            credentials && (login.is_some() || !cookies.is_empty())
+        };
+        if method != "GET" || credentialed() || !effective.keys().all(|name| is_public_header(name.as_str()))
+            || controls.iter().any(|value| value == "no-store") {
+            self.private_requests.fetch_add(1, Ordering::AcqRel);
         }
-        let key = format!("{}:{}", crate::proxy::generation(), key);
-        let mut old = None;
-        if eligible {
-            if let Some(entry) = self.cache.lock().unwrap().get(&key) {
-                if entry.expires > Instant::now() {
-                    return Ok(cached(entry.value.clone()));
-                }
-                if Instant::now().duration_since(entry.expires).as_secs_f64() <= stale {
-                    old = Some(entry.value.clone());
-                }
+        let eligible = mode != HttpCacheMode::Bypass && method == "GET" && ttl_ms > 0 && p.field("body").is_none()
+            && !controls.iter().any(|value| value == "no-store")
+            && !effective.keys().any(|header| matches!(header.as_str(),
+                "authorization" | "cookie" | "range" | "if-range" | "if-none-match" | "if-modified-since"
+                | "if-match" | "if-unmodified-since"))
+            && (v["cache"].is_object() || effective.keys().all(|name| is_public_header(name.as_str())))
+            && !credentialed();
+        let force = mode == HttpCacheMode::Revalidate
+            || controls.iter().any(|value| matches!(value.as_str(), "no-cache" | "max-age=0"));
+        let key = if eligible {
+            let headers = effective.iter().map(|(name, value)| (name.as_str(), value.as_bytes()))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            let max_bytes = v["maxBytes"].as_u64().unwrap_or(2 * 1024 * 1024).clamp(1, 8 * 1024 * 1024);
+            Some(json!([crate::proxy::generation(), self.strict(), target.as_str(),
+                headers, credentials, v["redirect"], max_bytes, v["responseType"], v["charset"], ttl_ms]).to_string())
+        } else {
+            None
+        };
+        let transaction = key.as_ref().map(|key| {
+            let mut cache = self.cache.lock().unwrap();
+            let entry = cache.entries.get_mut(key).map(|entry| {
+                entry.used = Instant::now();
+                entry.clone()
+            });
+            (cache.generation, entry)
+        });
+        let (generation, old) = transaction.unwrap_or_default();
+        if let Some(old) = old.as_ref().filter(|old| !force && old.metadata.fresh()) {
+            if cancel.is_cancelled() {
+                return Err(PluginError::cancelled());
             }
+            return fetch_value(&p, &old.response, true);
         }
+
+        let validator = old.as_ref().and_then(|old| old.metadata.validator());
         let mut attempt = 0;
         loop {
-            let result = self.fetch_once(p.clone(), cancel.clone()).await;
+            let result = self.fetch_once(&p, target.clone(), cancel.clone(), validator.clone(), force).await;
             let failed = match &result {
-                Err(e) => {
-                    matches!(e.code.as_str(), "NETWORK" | "TIMEOUT")
-                        || e.details
-                            .as_ref()
-                            .and_then(|d| d["status"].as_u64())
-                            .is_some_and(|s| s >= 500)
-                }
-                Ok((v, _)) => v.json()["status"].as_u64().is_some_and(|s| s >= 500),
+                Err(error) => matches!(error.code.as_str(), "NETWORK" | "TIMEOUT"),
+                Ok(response) => response.status.is_server_error(),
             };
             if failed && matches!(method, "GET" | "HEAD") && attempt < retries {
-                let host = v["url"]
-                    .as_str()
-                    .and_then(|u| Url::parse(u).ok())
-                    .and_then(|u| u.host_str().map(String::from))
-                    .unwrap_or_default();
-                let cooling = self
-                    .cooldown
-                    .lock()
-                    .unwrap()
-                    .get(&host)
-                    .is_some_and(|t| *t > Instant::now());
+                let cooling = self.cooldown.lock().unwrap().get(target.host_str().unwrap_or_default())
+                    .is_some_and(|until| *until > Instant::now());
                 if !cooling {
                     let delay = if attempt == 0 { 400 } else { 1200 };
                     attempt += 1;
-                    tokio::select! {_=cancel.cancelled()=>return Err(PluginError::cancelled()),_=tokio::time::sleep(Duration::from_millis(delay))=>{}};
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(PluginError::cancelled()),
+                        _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
+                    }
                     continue;
                 }
             }
-            if failed {
-                if let Some(value) = old {
-                    return Ok(cached(value));
+            if failed && !force && stale_ms > 0 && !credentialed() {
+                if let Some(old) = old.as_ref().filter(|old| old.metadata.stale_within(stale_ms)) {
+                    return fetch_value(&p, &old.response, true);
                 }
             }
-            if eligible {
-                if let Ok((value, false)) = &result {
-                    let response = value.json();
-                    let control = response["headers"]["cache-control"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    if response["ok"] == true
-                        && response["setCookies"].as_array().is_some_and(Vec::is_empty)
-                        && !response["headers"]["vary"]
-                            .as_str()
-                            .unwrap_or("")
-                            .split(',')
-                            .any(|s| s.trim() == "*")
-                        && !control.split(',').any(|s| s.trim() == "no-store")
-                    {
-                        let bytes = serde_json::to_vec(value)
-                            .map(|v| v.len())
-                            .unwrap_or(usize::MAX);
-                        if bytes <= 8 * 1024 * 1024 && ttl > 0.0 {
-                            let mut cache = self.cache.lock().unwrap();
-                            cache.remove(&key);
-                            while !cache.is_empty()
-                                && cache.values().map(|e| e.bytes).sum::<usize>() + bytes
-                                    > 8 * 1024 * 1024
-                            {
-                                let oldest = cache
-                                    .iter()
-                                    .min_by_key(|(_, e)| e.expires)
-                                    .map(|(k, _)| k.clone())
-                                    .unwrap();
-                                cache.remove(&oldest);
-                            }
-                            cache.insert(
-                                key,
-                                CachedResponse {
-                                    value: value.clone(),
-                                    expires: Instant::now() + Duration::from_secs_f64(ttl),
-                                    bytes,
-                                },
-                            );
-                        }
+            let response = result?;
+            if !response.anonymous || response.headers.get_all("cache-control").iter().any(|header| {
+                header.to_str().is_ok_and(|value| value.split(',').any(|directive| {
+                    let name = directive.split('=').next().unwrap_or("").trim();
+                    name.eq_ignore_ascii_case("no-store") || name.eq_ignore_ascii_case("private")
+                }))
+            }) {
+                self.private_requests.fetch_add(1, Ordering::AcqRel);
+            }
+            let anonymous = response.url == target && response.anonymous && !credentialed();
+            if let Some(key) = key.as_ref() {
+                if anonymous && response.status == reqwest::StatusCode::NOT_MODIFIED {
+                    if let Some(old) = old.as_ref() {
+                        let metadata = Metadata::with_ttl(&response.headers, Some(&old.metadata), ttl_ms, ttl_ms, false);
+                        let merged = Arc::new(old.response.validated(&response));
+                        self.cache_response(key, generation, merged.clone(), metadata);
+                        return fetch_value(&p, &merged, true);
                     }
                 }
+                let value = fetch_value(&p, &response, false);
+                if !response.status.is_server_error() {
+                    let metadata = (anonymous && response.status == reqwest::StatusCode::OK)
+                        .then(|| Metadata::with_ttl(&response.headers, None, if force { 0 } else { ttl_ms }, ttl_ms, false))
+                        .flatten().filter(|_| value.is_ok());
+                    self.cache_response(key, generation, response.clone(), metadata);
+                }
+                return value;
             }
-            return result.map(|(value, _)| value);
+            return fetch_value(&p, &response, false);
         }
     }
+
+    fn cache_response(
+        &self, key: &str, generation: u64, response: Arc<api::BufferedResponse>, metadata: Option<crate::disk_cache::Metadata>,
+    ) {
+        const MAX_BYTES: usize = 8 * 1024 * 1024;
+        let mut state = self.cache.lock().unwrap();
+        if state.generation != generation {
+            return;
+        }
+        let cache = &mut state.entries;
+        cache.remove(key);
+        let Some(metadata) = metadata else { return };
+        let size = response.cache_size() + key.len();
+        if size > MAX_BYTES {
+            return;
+        }
+        let mut bytes = cache.iter().map(|(key, entry)| key.len() + entry.response.cache_size()).sum::<usize>();
+        while !cache.is_empty() && (bytes + size > MAX_BYTES || cache.len() >= 128) {
+            let oldest = cache.iter().min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| key.clone()).unwrap();
+            bytes -= oldest.len() + cache.remove(&oldest).unwrap().response.cache_size();
+        }
+        cache.insert(key.into(), CachedResponse { response, metadata, used: Instant::now() });
+    }
+
+    pub(crate) fn response_cache_bytes(&self, clear: bool) -> usize {
+        let mut cache = self.cache.lock().unwrap();
+        if clear {
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.entries.clear();
+        }
+        cache.entries.iter().map(|(key, entry)| key.len() + entry.response.cache_size()).sum()
+    }
+
     async fn fetch_once(
         self: &Arc<Self>,
-        p: Transfer,
+        p: &Transfer,
+        target: Url,
         cancel: CancellationToken,
-    ) -> Result<(Transfer, bool)> {
+        validator: Option<(&'static str, HeaderValue)>,
+        force: bool,
+    ) -> Result<Arc<api::BufferedResponse>> {
         let v = p.json();
-        let timeout =
-            Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(15000).clamp(1, 30000));
+        let timeout = Duration::from_millis(v["timeoutMs"].as_u64().unwrap_or(15000).clamp(1, 30000));
         let work = async {
-            let mut u = self.target(
-                v["url"]
-                    .as_str()
-                    .ok_or_else(|| PluginError::invalid("缺少请求 URL"))?,
-            )?;
-            if let Some(q) = v["query"].as_object() {
-                for (k, v) in q {
-                    u.query_pairs_mut().append_pair(
-                        k,
-                        &v.as_str()
-                            .map(String::from)
-                            .unwrap_or_else(|| v.to_string()),
-                    );
-                }
-            }
             let method = Method::from_bytes(v["method"].as_str().unwrap_or("GET").as_bytes())
                 .map_err(|_| PluginError::invalid("请求 method 无效"))?;
             if !matches!(
@@ -643,6 +729,9 @@ impl Network {
                 return Err(PluginError::invalid("不支持该请求 method"));
             }
             let mut headers = headers(&v["headers"])?;
+            if force && !headers.contains_key("cache-control") {
+                headers.insert("cache-control", HeaderValue::from_static("no-cache"));
+            }
             let mut body = None;
             if let Some(b) = p.field("body") {
                 if method == Method::GET || method == Method::HEAD {
@@ -683,9 +772,9 @@ impl Network {
                 .as_u64()
                 .unwrap_or(2 * 1024 * 1024)
                 .clamp(1, 8 * 1024 * 1024) as usize;
-            let resp = self
+            self
                 .buffered(
-                    u,
+                    target,
                     method,
                     headers,
                     body,
@@ -693,66 +782,89 @@ impl Network {
                     follow,
                     max,
                     &cancel,
+                    validator,
                 )
-                .await?;
-            let mut meta = json!({"status":resp.status.as_u16(),"ok":resp.status.is_success(),"url":resp.url.as_str(),"headers":{},"setCookies":[],"fromCache":false});
-            for (k, v) in &resp.headers {
-                if let Ok(s) = v.to_str() {
-                    meta["headers"][k.as_str()] = json!(s);
-                }
-            }
-            meta["setCookies"] = json!(resp
-                .headers
-                .get_all("set-cookie")
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .collect::<Vec<_>>());
-            let charset = v["charset"]
-                .as_str()
-                .map(String::from)
-                .or_else(|| {
-                    meta["headers"]["content-type"].as_str().and_then(|s| {
-                        s.split(';').find_map(|x| {
-                            let (name, value) = x.trim().split_once('=')?;
-                            name.trim()
-                                .eq_ignore_ascii_case("charset")
-                                .then(|| value.trim().trim_matches('"').to_string())
-                        })
-                    })
-                })
-                .unwrap_or_else(|| "utf-8".into());
-            let data = if v["responseType"] == "bytes" {
-                Transfer::Bytes(resp.bytes.clone())
-            } else {
-                let enc = encoding_rs::Encoding::for_label(charset.as_bytes())
-                    .ok_or_else(|| PluginError::invalid("不支持该字符集"))?;
-                let (text, _, _) = enc.decode(&resp.bytes);
-                if v["responseType"] == "json" {
-                    Transfer::from_json(serde_json::from_str(&text).map_err(|_| {
-                        let mut error = PluginError::new("UPSTREAM_CHANGED", "响应不是合法 JSON");
-                        error.details = Some(json!({"status":meta["status"]}));
-                        error
-                    })?)
-                } else {
-                    Transfer::String(text.into_owned())
-                }
-            };
-            let mut result = Transfer::from_json(meta);
-            if let Transfer::Object(ref mut m) = result {
-                m.insert("data".into(), data);
-            }
-            result.validate(8 * 1024 * 1024)?;
-            Ok((result, resp.redacted))
+                .await
         };
-        tokio::select! {_=cancel.cancelled()=>Err(PluginError::cancelled()),v=tokio::time::timeout(timeout,work)=>v.unwrap_or_else(|_|Err(PluginError::timeout()))}
+        tokio::select! {
+            _ = cancel.cancelled() => Err(PluginError::cancelled()),
+            result = tokio::time::timeout(timeout, work) => result.unwrap_or_else(|_| Err(PluginError::timeout()))
+        }
     }
 }
-fn cached(mut value: Transfer) -> Transfer {
-    if let Transfer::Object(ref mut o) = value {
-        o.insert("fromCache".into(), Transfer::Bool(true));
-    }
-    value
+
+fn is_public_header(name: &str) -> bool {
+    matches!(name, "accept" | "accept-encoding" | "accept-language" | "origin" | "referer"
+        | "user-agent" | "cache-control")
 }
+
+pub(crate) fn public_artwork_query(url: &Url) -> bool {
+    url.query_pairs().all(|(key, value)| match key.as_ref() {
+        "w" | "h" | "width" | "height" | "q" | "quality" | "dpr" => {
+            !value.is_empty() && value.len() <= 5 && value.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')
+        }
+        "format" | "fm" => matches!(value.as_ref(), "webp" | "avif" | "png" | "jpeg" | "jpg" | "auto"),
+        "v" | "version" => {
+            let value = value.strip_prefix('v').unwrap_or(&value);
+            !value.is_empty() && value.len() <= 24 && value.bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.' || byte == b'-')
+        }
+        _ => false,
+    })
+}
+
+fn fetch_value(p: &Transfer, resp: &api::BufferedResponse, from_cache: bool) -> Result<Transfer> {
+    let v = p.json();
+    let mut meta = json!({"status":resp.status.as_u16(),"ok":resp.status.is_success(),"url":resp.url.as_str(),"headers":{},"setCookies":[],"fromCache":from_cache});
+    for (k, v) in &resp.headers {
+        if let Ok(s) = v.to_str() {
+            meta["headers"][k.as_str()] = json!(s);
+        }
+    }
+    meta["setCookies"] = json!(resp
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect::<Vec<_>>());
+    let charset = v["charset"]
+        .as_str()
+        .map(String::from)
+        .or_else(|| {
+            meta["headers"]["content-type"].as_str().and_then(|s| {
+                s.split(';').find_map(|x| {
+                    let (name, value) = x.trim().split_once('=')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("charset")
+                        .then(|| value.trim().trim_matches('"').to_string())
+                })
+            })
+        })
+        .unwrap_or_else(|| "utf-8".into());
+    let data = if v["responseType"] == "bytes" {
+        Transfer::Bytes(resp.bytes.clone())
+    } else {
+        let enc = encoding_rs::Encoding::for_label(charset.as_bytes())
+            .ok_or_else(|| PluginError::invalid("不支持该字符集"))?;
+        let (text, _, _) = enc.decode(&resp.bytes);
+        if v["responseType"] == "json" {
+            Transfer::from_json(serde_json::from_str(&text).map_err(|_| {
+                let mut error = PluginError::new("UPSTREAM_CHANGED", "响应不是合法 JSON");
+                error.details = Some(json!({"status":meta["status"]}));
+                error
+            })?)
+        } else {
+            Transfer::String(text.into_owned())
+        }
+    };
+    let mut result = Transfer::from_json(meta);
+    if let Transfer::Object(ref mut m) = result {
+        m.insert("data".into(), data);
+    }
+    result.validate(8 * 1024 * 1024)?;
+    Ok(result)
+}
+
 pub fn headers(v: &Value) -> Result<HeaderMap> {
     let mut out = HeaderMap::new();
     let mut size = 0;

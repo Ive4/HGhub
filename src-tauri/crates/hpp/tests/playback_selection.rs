@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 #[tokio::test]
-async fn external_streams_require_confirmation_without_creating_media_sessions() {
+async fn external_streams_are_filtered_without_creating_media_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
     let source = r#"
@@ -36,11 +36,7 @@ async fn external_streams_require_confirmation_without_creating_media_sessions()
                 .await
                 .err()
                 .unwrap();
-            assert_eq!(error.code, "INTERACTION_REQUIRED", "{url}: {error:?}");
-            let choices = error.playback_choices.unwrap();
-            assert_eq!(choices["external"]["url"], url);
-            assert_eq!(choices["external"]["app"], "Player");
-            assert!(!choices.to_string().contains("secret"));
+            assert_eq!(error.code, "UNSUPPORTED", "{url}: {error:?}");
             assert!(!manager.sessions.has_playback());
         }
     }
@@ -69,9 +65,37 @@ async fn external_streams_require_confirmation_without_creating_media_sessions()
         .await
         .unwrap();
     let error = manager.prepare_media("fixture.external", json!({"mediaId":"one","episodeId":"https://media.example/page","reason":"play","codecs":[]}), 0, None, "external-resolver".into()).await.err().unwrap();
-    let choices = error.playback_choices.unwrap();
-    assert_eq!(choices["external"]["url"], "magnet:?xt=urn:btih:resolved");
-    assert_eq!(choices["resolver"]["pluginId"], "fixture.external.resolver");
+    assert_eq!(error.code, "UNSUPPORTED");
+    assert!(!manager.sessions.has_playback());
+}
+
+#[tokio::test]
+async fn playable_streams_remain_selectable_after_external_streams_are_filtered() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(PluginManager::with_mode(dir.path().into(), Some(false)).unwrap());
+    manager.import_code(r#"export const meta={id:'fixture.mixed',name:'Mixed',version:'1.0.0',protocol:1};
+      export default hg=>({media:{getDetail({id}){return {id,title:id,playlists:[{id:'main',episodes:[]}]};},
+        resolvePlayback(){return {streams:[{kind:'external',url:'magnet:?xt=urn:btih:fixture'}, {url:'https://media.example/one.mp4',format:'progressive'}, {url:'https://media.example/two.mp4',format:'progressive'}]};}}});"#.into(), None, false).await.unwrap();
+    for index in 0..2 {
+        let result = manager
+            .prepare_media(
+                "fixture.mixed",
+                json!({"mediaId":"one","episodeId":"one","reason":"play","codecs":[]}),
+                index,
+                None,
+                format!("mixed-{index}"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.choices["source"]["streams"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(result.choices["source"]["streamIndex"], index);
+    }
 }
 
 #[tokio::test]
@@ -100,7 +124,7 @@ async fn source_and_resolver_choices_route_to_their_own_stage_without_exposing_r
         if(p.serverId&&p.serverId!=='resolver-b')throw new Error('source server leaked to resolver');
         const serverId=p.serverId||'resolver-a';
         return {servers:[{id:'resolver-a',label:'解析 A'},{id:'resolver-b',label:'解析 B'}],
-          streams:[{url:'https://media.example/a.mp4',format:'progressive',label:'720p',height:720,serverId},
+          streams:[{kind:'external',url:'magnet:?xt=urn:btih:fixture'}, {url:'https://media.example/a.mp4',format:'progressive',label:'720p',height:720,serverId},
             {url:'https://media.example/b.mp4',format:'progressive',label:'1080p',height:1080,serverId,headers:{Cookie:'secret'}}],
           subtitles:[{url:'https://media.example/resolver.srt',format:'srt',default:true,label:'Resolver'},
             {url:'https://media.example/second.vtt',format:'vtt',default:true}],
@@ -128,6 +152,7 @@ async fn source_and_resolver_choices_route_to_their_own_stage_without_exposing_r
     assert_eq!(prepared["choices"]["source"]["streamIndex"], 1);
     assert_eq!(prepared["choices"]["source"]["serverId"], "source-b");
     assert_eq!(prepared["choices"]["resolver"]["streamIndex"], 1);
+    assert_eq!(prepared["choices"]["resolver"]["streams"].as_array().unwrap().len(), 2);
     assert_eq!(prepared["choices"]["resolver"]["serverId"], "resolver-b");
     assert_eq!(
         prepared["choices"]["source"]["streams"]

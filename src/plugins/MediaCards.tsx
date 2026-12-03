@@ -11,7 +11,7 @@ export function useAssetUrls(pluginId: string, assets: ImageRef[]) {
     if(assets.length) void (async()=>{
       const result:string[]=[];
       for(let start=0;start<assets.length;start+=200){
-        const r=await pluginCommand<{sessionId:string;urls:string[]}>("assets.prepare",{id:pluginId,assets:assets.slice(start,start+200)});
+        const r=await pluginCommand<{sessionId:string;urls:string[]}>("assets.prepare",{id:pluginId,assets:assets.slice(start,start+200),cacheArtwork:true});
         if(disposed){releaseMedia(r.sessionId);return;}sessions.push(r.sessionId);result.push(...r.urls);
       }
       if(!disposed)setUrls(result);

@@ -104,10 +104,10 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem("hpp.searchHistory"))),[]);
   await page.getByRole("textbox",{name:"搜索所有插件"}).fill("城市");
   await page.getByRole("textbox",{name:"搜索所有插件"}).press("Enter");
-  await page.locator(".refined-scope-segments").getByRole("button", { name: "单个来源", exact: true }).click();
+  await page.locator(".refined-scope-segments").getByRole("button", { name: "单选", exact: true }).click();
   await page.getByRole("textbox",{name:"搜索所有插件"}).press("Enter");
   await page.waitForFunction(()=>document.querySelectorAll(".legacy-search-poster").length===2&&[...document.querySelectorAll(".legacy-search-poster img")].every(i=>i.naturalWidth>0));
-  await page.locator(".refined-scope-segments").getByRole("button", { name: "综合", exact: true }).click();
+  await page.locator(".refined-scope-segments").getByRole("button", { name: "全部", exact: true }).click();
   await page.getByRole("textbox",{name:"搜索所有插件"}).press("Enter");
   await page.locator(".legacy-search-poster").filter({hasText:"2 个来源"}).first().click();
   await page.locator(".hpp-source-choice button").filter({hasText:"光影放映室"}).first().click();
@@ -116,7 +116,7 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   await page.waitForFunction(()=>document.querySelector(".mode-full video")?.currentTime>.2);
   assert.equal(await page.locator(".desktop-controls").count(),1);
   await page.getByRole("button",{name:"返回",exact:true}).click();
-  await rail.getByRole("button", { name: "我的片库", exact: true }).click();
+  await rail.getByRole("button", { name: "我的", exact: true }).click();
   await page.getByRole("button",{name:"查看作品",exact:true}).first().click();
   assert.equal(await page.locator("video:visible").count(),0);
   await enterPlayback(page);
@@ -236,7 +236,7 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   assert((await settingsTab.boundingBox()).width >= 44);
   await mobile.getByRole("button",{name:"返回",exact:true}).click();
   assert.equal(await nav.getByRole("button",{name:"搜索",exact:true}).getAttribute("aria-current"),"page");
-  await nav.getByRole("button",{name:"我的片库",exact:true}).click();
+  await nav.getByRole("button",{name:"我的",exact:true}).click();
   const libraryFilter=mobile.getByRole("textbox",{name:"筛选片库作品"});
   await libraryFilter.fill("不会命中这条测试关键词");
   await mobile.getByRole("heading",{name:"没有匹配的作品",exact:true}).waitFor();

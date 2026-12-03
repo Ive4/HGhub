@@ -20,12 +20,17 @@ pub fn set_orientation(landscape: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn app_boot(app: tauri::AppHandle) -> Value {
+pub fn app_boot(app: tauri::AppHandle) -> Result<Value, String> {
     #[cfg(desktop)]
     let remember_window = crate::window_state::remember(&app);
     #[cfg(mobile)]
     let remember_window = { let _ = app; false };
-    json!({"strict_security":crate::network_policy::strict_security(), "remember_window": remember_window})
+    #[cfg(target_os = "windows")]
+    app.get_webview_window("main")
+        .expect("main window exists when the UI starts")
+        .show()
+        .map_err(|error| error.to_string())?;
+    Ok(json!({"strict_security":crate::network_policy::strict_security(), "remember_window": remember_window}))
 }
 #[tauri::command]
 pub fn window_remember_set(app: tauri::AppHandle, remember: bool) -> Result<bool, String> {

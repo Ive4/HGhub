@@ -1,9 +1,13 @@
 mod commands;
+mod cache_window;
 mod logging;
 #[cfg(target_os = "macos")]
 mod macos_titlebar;
 mod network_policy;
 mod plugins;
+mod remote_platform;
+mod tv_remote_http;
+mod webdav_credentials;
 #[cfg(desktop)]
 mod window_state;
 #[cfg(target_os = "windows")]
@@ -12,21 +16,42 @@ mod windows_login;
 mod android_login;
 #[cfg(target_os = "android")]
 mod android_documents;
+use hghub_remote_core::{phone_remote, tv_pairing, tv_remote, tv_remote_tls};
 use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    let context = {
+        let mut context = context;
+        let main = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|window| window.label == "main")
+            .expect("main window config exists");
+        main.visible = false;
+        context
+    };
     let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        window_state::activate_main(app);
+    }));
+    #[cfg(mobile)]
+    let builder = builder.plugin(remote_platform::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("web-login")
         .setup(|app, api| {
-            let handle = api.register_android_plugin("com.hghub.player", "LoginWebViewPlugin")?;
+            let handle = api.register_android_plugin("com.freelove.player", "LoginWebViewPlugin")?;
             app.manage(android_login::AndroidLogin(handle));
             Ok(())
         }).build());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("plugin-documents")
         .setup(|app, api| {
-            let handle = api.register_android_plugin("com.hghub.player", "PluginDocumentsPlugin")?;
+            let handle = api.register_android_plugin("com.freelove.player", "PluginDocumentsPlugin")?;
             app.manage(android_documents::AndroidDocuments(handle));
             Ok(())
         }).build());
@@ -38,7 +63,7 @@ pub fn run() {
                 .setup(|app, api| {
                     #[cfg(target_os = "android")]
                     {
-                        let handle = api.register_android_plugin("com.hghub.player", "OrientationPlugin")?;
+                        let handle = api.register_android_plugin("com.freelove.player", "OrientationPlugin")?;
                         app.manage(commands::OrientationPlugin(handle));
                     }
                     #[cfg(not(target_os = "android"))]
@@ -57,7 +82,9 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             network_policy::bind_security(&dir);
             hghub_hpp::proxy::bind(&dir);
-            app.manage(plugins::PluginHost::new(dir.join("hpp")));
+            app.manage(plugins::PluginHost::new(dir.join("hpp"), app.path().app_cache_dir()?.join("hpp")));
+            app.manage(tv_remote_http::TvRemote::default());
+            app.manage(phone_remote::PhoneRemote::default());
             // The WebView registers its playback capabilities before the first
             // plugin command; eager initialization would expose an incorrect env.
             #[cfg(target_os = "macos")]
@@ -77,18 +104,39 @@ pub fn run() {
             plugins::pick_plugin_files,
             plugins::pick_plugin_directory,
             commands::app_boot,
+            cache_window::open_cache_settings,
+            cache_window::model_cache,
             commands::window_remember_set,
             commands::security_set,
             commands::set_orientation,
             commands::debug_log,
             commands::open_url,
-            commands::open_external_media
+            commands::open_external_media,
+            tv_remote_http::tv_remote_start,
+            tv_remote_http::tv_remote_stop,
+            tv_remote_http::tv_remote_disconnect,
+            tv_remote_http::tv_remote_code,
+            tv_remote_http::tv_remote_poll,
+            tv_remote_http::tv_remote_finish,
+            tv_remote_http::tv_remote_decide,
+            tv_remote_http::tv_remote_devices,
+            tv_remote_http::tv_remote_manage,
+            remote_platform::android_dock_inset,
+            remote_platform::phone_remote
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building HGhub")
         .run(|app, event| {
             #[cfg(desktop)]
-            if matches!(event, tauri::RunEvent::ExitRequested { .. }) { window_state::save(app); }
+            match event {
+                tauri::RunEvent::ExitRequested { .. } => window_state::save(app),
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                } => window_state::activate_main(app),
+                _ => {}
+            }
             #[cfg(mobile)]
             let _ = (app, event);
         });

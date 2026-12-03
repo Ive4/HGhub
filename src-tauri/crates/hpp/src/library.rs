@@ -19,6 +19,33 @@ struct Data {
     progress: BTreeMap<String, Value>,
     #[serde(default)]
     associations: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
+    tracking: BTreeMap<String, TrackedEpisodes>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TrackedEpisodes {
+    playlist_id: Option<String>,
+    known: BTreeSet<String>,
+    pending: BTreeMap<String, EpisodeUpdate>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct EpisodeUpdate {
+    index: u64,
+    label: String,
+    at: u64,
+}
+
+impl TrackedEpisodes {
+    fn write_badge(&self, entry: &mut Value) {
+        if let Some(update) = self.pending.values().max_by_key(|update| (update.at, update.index)) {
+            entry["trackingUpdate"] = json!({"label":update.label,"at":update.at});
+        } else {
+            entry.as_object_mut().unwrap().remove("trackingUpdate");
+        }
+    }
 }
 pub struct Library {
     path: PathBuf,
@@ -137,6 +164,11 @@ impl Library {
                         entry[f] = json!(value);
                     }
                 }
+                if !entry["tracking"].as_bool().unwrap_or(false) {
+                    data.tracking.remove(&k);
+                    entry.as_object_mut().unwrap().remove("trackingPlaylistId");
+                    entry.as_object_mut().unwrap().remove("trackingUpdate");
+                }
                 if let Some(v) = p.get("latestLabel") {
                     entry["latestLabel"] = json!(v
                         .as_str()
@@ -147,6 +179,61 @@ impl Library {
                 }
                 data.entries.insert(k, entry.clone());
                 entry
+            }
+            "tracking.sync" => {
+                let plugin = ident(p, "pluginId")?;
+                let item = model::media_item(p["item"].clone(), true)
+                    .map_err(|_| PluginError::invalid("片库条目无效"))?;
+                let media = ident(&item, "id")?;
+                let playlist_id = p.get("playlistId").map(|_| ident(p, "playlistId")).transpose()?;
+                let episodes = p["episodes"].as_array()
+                    .filter(|episodes| playlist_id.is_some() || episodes.is_empty())
+                    .ok_or_else(|| PluginError::invalid("追更分集列表无效"))?;
+                let enable = flag(p, "enable")?.unwrap_or(false);
+                let k = key(&[plugin, media]);
+                if !enable && !data.entries.get(&k).is_some_and(|entry| entry["tracking"] == true) {
+                    return Ok(json!(0));
+                }
+                let entry = data.entries.entry(k.clone()).or_insert_with(|| json!({
+                    "pluginId":plugin,"mediaId":media,"favorite":false,"updatedAt":now()
+                }));
+                let legacy_count = entry["item"]["episodeCount"].as_u64();
+                let previous = data.tracking.get(&k);
+                let continuing = previous.is_some_and(|state| state.playlist_id.as_deref() == playlist_id);
+                let first_main_playlist = previous.is_some_and(|state| state.playlist_id.is_none());
+                let legacy_tracking = previous.is_none() && !enable;
+                let state = data.tracking.entry(k).or_default();
+                if !continuing {
+                    *state = TrackedEpisodes { playlist_id: playlist_id.map(str::to_owned), ..Default::default() };
+                }
+                let detected_at = now();
+                let mut added = 0;
+                for episode in episodes {
+                    let id = ident(episode, "id")?;
+                    let index = episode["index"].as_u64().filter(|index| *index > 0)
+                        .ok_or_else(|| PluginError::invalid("追更分集序号无效"))?;
+                    let label = episode["label"].as_str().filter(|label| !label.is_empty())
+                        .ok_or_else(|| PluginError::invalid("追更分集名称无效"))?;
+                    let at = episode.get("at").map(|value| value.as_u64()
+                        .ok_or_else(|| PluginError::invalid("追更分集时间无效"))).transpose()?.unwrap_or(detected_at);
+                    let unseen = state.known.insert(id.to_owned());
+                    let released_after_follow = continuing || first_main_playlist
+                        || (legacy_tracking && legacy_count.is_some_and(|count| index > count));
+                    if !unseen || !released_after_follow { continue; }
+                    let progress_key = serde_json::to_string(&json!([plugin, media, playlist_id, id])).unwrap();
+                    if data.progress.get(&progress_key).is_some_and(|progress| progress["completed"] == true) { continue; }
+                    state.pending.insert(id.to_owned(), EpisodeUpdate { index, label: label.chars().take(200).collect(), at });
+                    added += 1;
+                }
+                entry["tracking"] = json!(true);
+                entry["item"] = item;
+                if let Some(id) = playlist_id {
+                    entry["trackingPlaylistId"] = json!(id);
+                } else {
+                    entry.as_object_mut().unwrap().remove("trackingPlaylistId");
+                }
+                state.write_badge(entry);
+                json!(added)
             }
             "progress.set" => {
                 let plugin = ident(p, "pluginId")?;
@@ -172,13 +259,23 @@ impl Library {
                 if let Some(v) = p.get("durationSec") {
                     progress["durationSec"] = v.clone();
                 }
+                let progress_key = progress_key(p)?;
+                let completed = flag(p, "completed")?.unwrap_or(false);
+                if completed || data.progress.get(&progress_key).is_some_and(|old| old["completed"] == true) {
+                    progress["completed"] = json!(true);
+                }
                 if let Some(e) = data.entries.get_mut(&k) {
                     e["lastProgress"] = progress.clone();
                     e["updatedAt"] = json!(now());
+                    if let Some(state) = data.tracking.get_mut(&k)
+                        .filter(|state| completed && state.playlist_id.as_deref() == playlist)
+                    {
+                        if state.pending.remove(episode).is_some() { state.write_badge(e); }
+                    }
                 } else {
                     return Err(PluginError::invalid("请先保存片库条目"));
                 }
-                data.progress.insert(progress_key(p)?, progress.clone());
+                data.progress.insert(progress_key, progress.clone());
                 progress
             }
             "progress.get" => data

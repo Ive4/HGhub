@@ -83,7 +83,7 @@ fn fetch(
 ) -> tokio::task::JoinHandle<Result<Transfer>> {
     let network = network.clone();
     let cancel = cancel.clone();
-    tokio::spawn(async move { network.fetch(Transfer::from_json(value), cancel).await })
+    tokio::spawn(async move { network.fetch(Transfer::from_json(value), cancel, super::HttpCacheMode::Default).await })
 }
 
 #[tokio::test]
@@ -334,6 +334,7 @@ async fn cooldown_is_shared_across_plugins_and_queues_and_cancellation_removes_q
         .fetch(
             Transfer::from_json(json!({"url":format!("{base}/cooldown"),"retry":2})),
             cancel.clone(),
+            super::HttpCacheMode::Default,
         )
         .await
         .unwrap();

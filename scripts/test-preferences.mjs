@@ -6,7 +6,7 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   const item={id:'same',title:'可配置封面',type:'movie'};
   const code=`export const meta={id:'fixture.preferences',name:'偏好测试源',version:'1.0.0',protocol:1,allowInsecureHttp:true,defaultHeaders:{'X-Fixture-Token':'local-fixture'}};export default()=>{
     const items=Array.from({length:12},(_,i)=>({id:'item-'+i,title:'测试作品 '+i,type:'movie',cover:${JSON.stringify(base)}+'/cover.svg'}));
-    return {feed:{list(){return {items:items.slice(0,1)}}},catalog:{getCategories(){return [{id:'all',label:'全部作品'}]},list(){return {items}}},media:{getDetail({id}){return {id,title:'测试作品',playlists:[{id:'main',episodes:[{id:'episode',index:1}]}]}},resolvePlayback(){return {streams:[{url:${JSON.stringify(base)}+'/clip.mp4',format:'progressive'}]}}}};};`;
+    return {search:{search({query}){return {items:[{...items[0],title:query}]}}},feed:{list(){return {items:items.slice(0,1)}}},catalog:{getCategories(){return [{id:'all',label:'全部作品'}]},list(){return {items}}},media:{getDetail({id}){return {id,title:'测试作品',playlists:[{id:'main',episodes:[{id:'episode',index:1}]}]}},resolvePlayback(){return {streams:[{url:${JSON.stringify(base)}+'/clip.mp4',format:'progressive'}]}}}};};`;
   const imported=await dispatch({action:'import',params:{code}});assert(imported.ok,JSON.stringify(imported));
   await page.reload();
   const calls=[], errors=[];
@@ -16,6 +16,23 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   const settings=()=>openSettings(page);
   const categoryCards='.hpp-category-page .category-listing .hpp-cards';
   await settings();
+  await page.getByRole('button', { name: '打开缓存设置' }).click();
+  const cache = page.getByRole('region', { name: '缓存设置' });
+  const images = cache.getByRole('spinbutton', { name: '图片缓存上限' });
+  const video = cache.getByRole('spinbutton', { name: '视频数据缓存上限' });
+  await images.waitFor();
+  assert.equal(await cache.getByRole('button', { name: /^清理/ }).count(), 6);
+  const imagesLimit = await images.inputValue();
+  const videoLimit = await video.inputValue();
+  await images.fill('0');
+  await cache.getByRole('button', { name: '保存', exact: true }).first().click();
+  await cache.getByRole('status').filter({ hasText: '图片缓存上限已保存' }).waitFor();
+  assert.equal((await dispatch({ action: 'cache.state', params: {} })).value.images.limitMb, 0);
+  assert.equal(await video.inputValue(), videoLimit);
+  await images.fill(imagesLimit);
+  await cache.getByRole('button', { name: '保存', exact: true }).first().click();
+  await cache.getByRole('status').filter({ hasText: '图片缓存上限已保存' }).waitFor();
+  await cache.getByRole('button', { name: '返回设置' }).click();
   const startupMute = page.getByRole('button', { name: '启动时静音', exact: true });
   assert.equal(await startupMute.getAttribute('aria-pressed'), 'false');
   await startupMute.click();
@@ -35,7 +52,8 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   await page.reload();
   await page.locator(categoryCards).locator('.hpp-media-card').first().waitFor();
   assert.equal(await page.locator('video').count(),0);
-  assert(!calls.some(c=>c.params?.method==='feed.list'||c.action==='media.prepare'), 'non-home startup does not request homepage media');
+  assert.deepEqual(calls.filter(c=>c.params?.method==='feed.list'||c.action==='media.prepare').map(c=>c.action), [],
+    'non-home startup does not request homepage media');
   await settings();
   assert.equal(await startupMute.getAttribute('aria-pressed'), 'true');
   await startupMute.click();
@@ -74,7 +92,7 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
     assert((await dispatch({action:'library.put',params:{pluginId,item,favorite:true,tracking:true}})).ok);
     assert((await dispatch({action:'library.progress.set',params:{pluginId,mediaId:item.id,episodeId:'episode',positionSec:12}})).ok);
   }
-  await page.reload();await rail.getByRole("button", { name: "我的片库", exact: true }).click();
+  await page.reload();await rail.getByRole("button", { name: "我的", exact: true }).click();
   await page.getByRole('button',{name:/^历史/}).click();
   await page.getByRole('button',{name:'选择历史',exact:true}).click();
   const selected=page.locator('.library-history .hpp-local-entry').filter({hasText:'偏好测试源'}).filter({hasText:'可配置封面'});
@@ -87,6 +105,16 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   assert(!a.lastProgress);assert(a.favorite&&a.tracking);assert(b.lastProgress);assert(b.favorite&&b.tracking);
   await settings();await page.getByLabel('启动后打开',{exact:true}).selectOption('profile');await page.reload();await page.locator('.hpp-library-page').waitFor();
   await settings();await page.getByLabel('启动后打开',{exact:true}).selectOption('search');await page.reload();await page.getByRole('textbox',{name:'搜索所有插件'}).waitFor();
+
+  const submitSearch = async (query) => {
+    await page.getByRole('textbox', { name: '搜索所有插件' }).fill(query);
+    await page.locator('.hpp-search').getByRole('button', { name: '搜索', exact: true }).click();
+    await page.locator('.legacy-search-poster').getByText(query, { exact: true }).waitFor();
+  };
+  await submitSearch('缓存验证甲');
+  await submitSearch('缓存验证乙');
+  await submitSearch('缓存验证甲');
+  assert.equal(calls.filter(call => call.params?.method === 'search.search' && call.params.args.query === '缓存验证甲').length, 1);
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36'});
   const mobile=await context.newPage();mobile.on('pageerror',e=>errors.push(e.message));
   await mobile.route('**/__hpp_test_ipc',async route=>route.fulfill({contentType:'application/json',body:JSON.stringify(await dispatch(JSON.parse(route.request().postData())))}));
@@ -96,11 +124,43 @@ export async function testPreferences({page,browser,dispatch,base,ui,output,repo
   const mobileSizes=await mobile.locator(categoryCards).evaluate(el=>({width:el.clientWidth,card:el.firstElementChild.getBoundingClientRect().width}));
   assert(Math.abs(mobileSizes.card-(mobileSizes.width-42)/4)<1);
   await mobile.screenshot({path:join(output,'preferences-mobile.png')});
-  await mobile.locator('.hg-tabbar').getByRole('button',{name:'我的片库',exact:true}).click();
+  await mobile.locator('.hg-tabbar').getByRole('button',{name:'我的',exact:true}).click();
   await mobile.getByRole('button',{name:'历史',exact:true}).click();
   await mobile.getByRole('button',{name:'选择历史',exact:true}).click();
   await mobile.getByRole('checkbox').first().check();
-  await mobile.screenshot({path:join(output,'preferences-mobile-history.png')});await context.close();
+  await mobile.screenshot({path:join(output,'preferences-mobile-history.png')});
+  const trackingPlugin = `export const meta={id:"fixture.tracking",name:"追更测试源",version:"1.0.0",protocol:1};
+    export default () => ({media:{getDetail({id}) {
+      return {id,title:id+" 追更测试",episodeCount:11,playlists:[{id:"main",episodes:[
+        {id:"opaque:watched",index:10},
+        {id:"opaque:new",index:11,airDate:id==="B"?1700000002000:1700000001000},
+        {id:"opaque:locked",index:12,locked:true},
+      ]}]};
+    },resolvePlayback(){return {streams:[{url:"${base}/clip.mp4",format:"progressive"}]};}}});`;
+  assert((await dispatch({action:"import",params:{code:trackingPlugin}})).ok);
+  for (const id of ["B","A","C"]) {
+    const episodes=[{id:"opaque:watched",index:10,label:"第 10 集"}];
+    if (id==="C") episodes.push({id:"opaque:new",index:11,label:"第 11 集"});
+    assert((await dispatch({action:"library.tracking.sync",params:{pluginId:"fixture.tracking",item:{id,title:id+" 追更测试"},playlistId:"main",enable:true,episodes}})).ok);
+  }
+  await mobile.reload();
+  await mobile.locator('.hg-tabbar').getByRole('button',{name:'我的',exact:true}).click();
+  const heading = mobile.getByRole("heading",{name:"收藏与追更",exact:true});
+  await heading.waitFor();
+  const box = await heading.boundingBox();
+  const touch = await context.newCDPSession(mobile);
+  for (const [type, distance] of [["touchStart",0],["touchMove",24],["touchMove",100],["touchEnd",null]]) {
+    await touch.send("Input.dispatchTouchEvent",{type,touchPoints:distance===null?[]:[{x:box.x+10,y:box.y+4+distance}]});
+  }
+  await mobile.getByRole("status").filter({hasText:"2 部作品有变化"}).waitFor();
+  const titles = mobile.locator(".hpp-local-library h3").filter({hasText:"追更测试"});
+  assert.deepEqual(await titles.allTextContents(),["B 追更测试","A 追更测试","C 追更测试"]);
+  assert.equal(await mobile.locator(".library-update-badge").getByText("更新至第 11 集",{exact:true}).count(),2);
+  await mobile.getByLabel("收藏排序",{exact:true}).selectOption("title");
+  assert.deepEqual(await titles.allTextContents(),["A 追更测试","B 追更测试","C 追更测试"]);
+  await touch.detach();
+  await context.close();
+  report.passed.push("Mobile pull refresh checks actual playable episodes, marks only new source entries, and sorts them by release time");
   assert.deepEqual(errors,[]);
   report.passed.push('Preferences: persisted startup destinations, gated homepage autoplay, empty source selection, 4/5-column desktop/mobile layouts and width cap, selected history deletion preserving favorites and other sources');
 }

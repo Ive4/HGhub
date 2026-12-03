@@ -7,6 +7,7 @@ use axum::{
 };
 use hghub_hpp::{ipc::dispatch, PluginManager};
 use serde_json::{json, Value};
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 const SOURCE: &str = include_str!("fixtures/synthetic.js");
@@ -24,6 +25,15 @@ fn source(id: &str) -> String {
 }
 
 type Remote = Arc<Mutex<Option<(Vec<u8>, u32)>>>;
+
+fn uploaded_json(remote: &Remote) -> Vec<u8> {
+    let bytes = remote.lock().unwrap().as_ref().unwrap().0.clone();
+    let mut json = Vec::new();
+    flate2::read::GzDecoder::new(bytes.as_slice())
+        .read_to_end(&mut json)
+        .expect("WebDAV uploads a gzip backup");
+    json
+}
 
 async fn serve(State(remote): State<Remote>, request: Request) -> Response {
     let (head, body) = request.into_parts();
@@ -93,6 +103,168 @@ async fn serve(State(remote): State<Remote>, request: Request) -> Response {
 
 async fn command(manager: &Arc<PluginManager>, action: &str, params: Value) -> Value {
     dispatch(manager, action.into(), params).await.unwrap()
+}
+
+#[tokio::test]
+async fn compressed_full_backup_restores_local_plugin_and_all_settings() {
+    let remote = Remote::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().fallback(serve).with_state(remote.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let [local_dir, restored_dir] = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let local = Arc::new(PluginManager::with_mode(local_dir.path().into(), Some(false)).unwrap());
+    let restored =
+        Arc::new(PluginManager::with_mode(restored_dir.path().into(), Some(false)).unwrap());
+    let id = "fixture.local-backup";
+    let code = source(id).replace(
+        "    media: {",
+        r#"    endpoints: { list() { return [
+      { id: "first", url: "https://first.example" },
+      { id: "second", url: "https://second.example" }
+    ]; } },
+    media: {"#,
+    );
+    command(&local, "import", json!({"code":code})).await;
+    local
+        .settings_set(id, "label".into(), json!("custom fixture value"))
+        .await
+        .unwrap();
+    local
+        .settings_set(id, "secret".into(), json!("plugin-private-value"))
+        .await
+        .unwrap();
+    local.endpoint_set(id, "second").await.unwrap();
+    local.set_enabled(id, false).await.unwrap();
+    let mut connection = json!({
+        "url":format!("{base}/dav/"),"username":"dav","password":"fixture",
+        "backupPassword":"separate backup passphrase","order":[id]
+    });
+    let draft = command(&local, "sync.upload.prepare", connection.clone()).await;
+    command(&local, "sync.upload", json!({"token":draft["token"]})).await;
+    let bytes = remote.lock().unwrap().as_ref().unwrap().0.clone();
+    assert!(bytes.starts_with(b"HGHUBBK\x01"));
+    assert!(!bytes
+        .windows(b"plugin-private-value".len())
+        .any(|word| word == b"plugin-private-value"));
+
+    connection["order"] = json!([]);
+    let mut wrong = connection.clone();
+    wrong["backupPassword"] = json!("different passphrase");
+    assert_eq!(
+        dispatch(&restored, "sync.download".into(), wrong)
+            .await
+            .unwrap_err()
+            .code,
+        "WEBDAV_BACKUP_PASSWORD"
+    );
+    assert!(restored.list().await.is_empty());
+
+    let draft = command(&restored, "sync.download", connection).await;
+    let applied = command(
+        &restored,
+        "sync.apply",
+        json!({"token":draft["token"],"order":[]}),
+    )
+    .await;
+    assert_eq!(applied["installed"], json!([id]));
+    assert_eq!(
+        std::fs::read_to_string(restored_dir.path().join(id).join("plugin.js")).unwrap(),
+        code
+    );
+    let settings = restored.settings_get(id).await.unwrap();
+    assert_eq!(settings["label"], "custom fixture value");
+    assert_eq!(settings["secret"], "plugin-private-value");
+    let restored_plugins = restored.list().await;
+    assert!(!restored_plugins[0].configured_enabled);
+    assert_eq!(restored_plugins[0].endpoint["id"], "second");
+    server.abort();
+}
+
+#[tokio::test]
+async fn installs_missing_plugins_and_applies_preferences_after_confirmation() {
+    let remote = Remote::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().fallback(serve).with_state(remote.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let [sender_dir, receiver_dir] = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let sender = Arc::new(PluginManager::with_mode(sender_dir.path().into(), Some(false)).unwrap());
+    let receiver =
+        Arc::new(PluginManager::with_mode(receiver_dir.path().into(), Some(false)).unwrap());
+    let direct = format!("{base}/source/a.js");
+    let list = format!("{base}/source/list.json");
+    let draft = command(
+        &sender,
+        "distribution.preview",
+        json!({
+            "locations":[direct,list],"requestId":"restore-preview","kind":"hpp"
+        }),
+    )
+    .await;
+    let items = draft["items"].as_array().unwrap();
+    command(&sender, "distribution.apply", json!({
+        "token":draft["token"],"selected":[items[0]["key"],items[2]["key"]],"requestId":"restore-install"
+    })).await;
+    sender
+        .settings_set("fixture.b", "limit".into(), json!(4))
+        .await
+        .unwrap();
+    sender.set_enabled("fixture.b", false).await.unwrap();
+    let mut connection = json!({
+        "url":format!("{base}/dav/"),"username":"dav","password":"fixture","order":["fixture.b","fixture.a"]
+    });
+    let draft = command(&sender, "sync.upload.prepare", connection.clone()).await;
+    command(&sender, "sync.upload", json!({"token":draft["token"]})).await;
+    let exported: Value = serde_json::from_slice(&uploaded_json(&remote)).unwrap();
+    assert_eq!(
+        exported["plugins"]["fixture.a"]["source"],
+        json!({"location":direct,"kind":"hpp"})
+    );
+    assert_eq!(
+        exported["plugins"]["fixture.b"]["source"],
+        json!({"location":list,"kind":"hpp"})
+    );
+
+    connection["order"] = json!([]);
+    let draft = command(&receiver, "sync.download", connection.clone()).await;
+    assert_eq!(draft["install"].as_array().unwrap().len(), 2);
+    assert!(receiver.list().await.is_empty());
+    let applied = command(
+        &receiver,
+        "sync.apply",
+        json!({"token":draft["token"],"order":[]}),
+    )
+    .await;
+    assert_eq!(applied["installed"], json!(["fixture.a", "fixture.b"]));
+    assert_eq!(applied["order"], json!(["fixture.b", "fixture.a"]));
+    assert_eq!(
+        receiver.settings_get("fixture.b").await.unwrap()["limit"],
+        4
+    );
+    let plugins = command(&receiver, "list", json!({})).await;
+    assert_eq!(plugins[1]["configuredEnabled"], false);
+
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let legacy_receiver =
+        Arc::new(PluginManager::with_mode(legacy_dir.path().into(), Some(false)).unwrap());
+    let mut legacy = exported;
+    legacy["version"] = json!(1);
+    for plugin in legacy["plugins"].as_object_mut().unwrap().values_mut() {
+        plugin.as_object_mut().unwrap().remove("source");
+    }
+    legacy["subscriptions"] = json!([{"location":list,"kind":"hpp"}]);
+    remote.lock().unwrap().as_mut().unwrap().0 = serde_json::to_vec(&legacy).unwrap();
+    let draft = command(&legacy_receiver, "sync.download", connection).await;
+    assert_eq!(draft["lookup"], true);
+    let applied = command(
+        &legacy_receiver,
+        "sync.apply",
+        json!({"token":draft["token"],"order":[]}),
+    )
+    .await;
+    assert_eq!(applied["installed"], json!(["fixture.a", "fixture.b"]));
+    server.abort();
 }
 
 #[tokio::test]
@@ -221,7 +393,7 @@ async fn webdav_previews_applies_and_keeps_private_and_unlisted_data_on_each_hos
     assert_eq!(upload["exists"], false);
     assert!(remote.lock().unwrap().is_none());
     command(&sender, "sync.upload", json!({"token":upload["token"]})).await;
-    let bytes = remote.lock().unwrap().as_ref().unwrap().0.clone();
+    let bytes = uploaded_json(&remote);
     let exported = String::from_utf8(bytes.clone()).unwrap();
     for forbidden in [
         "private-password",
@@ -349,8 +521,7 @@ async fn webdav_previews_applies_and_keeps_private_and_unlisted_data_on_each_hos
     assert_eq!(draft["addedGroups"], 1);
     assert_eq!(draft["keptGroups"], 1);
     command(&receiver, "sync.upload", json!({"token":draft["token"]})).await;
-    let merged: Value =
-        serde_json::from_slice(&remote.lock().unwrap().as_ref().unwrap().0).unwrap();
+    let merged: Value = serde_json::from_slice(&uploaded_json(&remote)).unwrap();
     assert_eq!(merged["groups"].as_object().unwrap().len(), 3);
     assert!(merged["plugins"].get("fixture.absent").is_some());
     assert!(merged["plugins"].get("fixture.local").is_some());
@@ -361,8 +532,7 @@ async fn webdav_previews_applies_and_keeps_private_and_unlisted_data_on_each_hos
     connection["mode"] = json!("overwrite");
     let draft = command(&receiver, "sync.upload.prepare", connection.clone()).await;
     command(&receiver, "sync.upload", json!({"token":draft["token"]})).await;
-    let mut overwritten: Value =
-        serde_json::from_slice(&remote.lock().unwrap().as_ref().unwrap().0).unwrap();
+    let mut overwritten: Value = serde_json::from_slice(&uploaded_json(&remote)).unwrap();
     assert_eq!(overwritten["groups"].as_object().unwrap().len(), 2);
     assert!(overwritten["plugins"].get("fixture.absent").is_none());
     assert!(overwritten["plugins"]["fixture.a"]["settings"]

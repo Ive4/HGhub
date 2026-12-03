@@ -4,7 +4,11 @@
     "devUrl": null
   },
   "bundle": {
+    "resources": {
+      "target/remote-speech/ios-model/": "remote-speech/"
+    },
     "iOS": {
+      "frameworks": ["CoreML", "Accelerate"],
       "minimumSystemVersion": "15.0"
     }
   }

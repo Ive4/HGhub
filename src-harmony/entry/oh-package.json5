@@ -1,0 +1,5 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "dependencies": { "libhghub_remote.so": "file:./src/main/cpp/types/libhghub_remote" }
+}

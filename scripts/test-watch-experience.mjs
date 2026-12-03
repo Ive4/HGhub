@@ -124,7 +124,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(details(page), "本地收藏").click();
   await button(details(page), "取消本地收藏").waitFor();
   await button(details(page), "关闭详情").click();
-  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "我的片库", exact: true }).click();
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "我的", exact: true }).click();
   await button(page, "查看作品").first().click();
   await details(page).waitFor();
   assert.equal(await page.locator("video:visible").count(), 0, "favorites opens details");

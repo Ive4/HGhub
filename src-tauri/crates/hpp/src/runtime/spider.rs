@@ -109,7 +109,7 @@ impl Host {
         let _cancel_on_exit = cancel.clone().drop_guard();
         let net = self.services.network.clone();
         self.services.scheduler.spawn(async move {
-            let _ = send.send(net.fetch(params, cancel).await);
+            let _ = send.send(net.fetch(params, cancel, crate::network::HttpCacheMode::Revalidate).await);
         });
         let started = Instant::now();
         // QuickJS runs on its worker thread. The application scheduler drives I/O

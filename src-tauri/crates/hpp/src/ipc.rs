@@ -31,6 +31,16 @@ pub async fn dispatch(
     if let Some(action) = action.strip_prefix("sync.") {
         return manager.sync_operation(action, p).await;
     }
+    if let Some(action) = action.strip_prefix("cache.") {
+        let clear_http = action == "clear" && p["kind"] == "http";
+        let cache = manager.disk_cache.clone();
+        let action = if clear_http { "state".into() } else { action.to_owned() };
+        let mut state = tokio::task::spawn_blocking(move || cache.operation(&action, &params))
+            .await
+            .map_err(|_| PluginError::internal("缓存操作未完成"))??;
+        state["http"] = json!({ "usedBytes": manager.http_cache_bytes(clear_http).await });
+        return Ok(state);
+    }
     let value = match action.as_str() {
         "host.media.configure" => json!({"changed": manager.configure_media(
             serde_json::from_value(p.clone()).map_err(|_| PluginError::invalid("播放能力格式无效"))?
@@ -212,7 +222,11 @@ pub async fn dispatch(
             let query = p.get("query").map(|value| {
                 value.as_str().ok_or_else(|| PluginError::invalid("检测片名必须是文本"))
             }).transpose()?;
-            json!(manager.check_source(text(p, "id")?, text(p, "requestId")?, query).await?)
+            let timeout = p.get("timeoutSec").map(|value| {
+                value.as_u64().filter(|seconds| (1..=60).contains(seconds))
+                    .ok_or_else(|| PluginError::invalid("检测超时必须为 1 至 60 秒的整数"))
+            }).transpose()?.unwrap_or(3);
+            json!(manager.check_source(text(p, "id")?, text(p, "requestId")?, query, std::time::Duration::from_secs(timeout)).await?)
         }
         "source.setAvailability" => {
             let mode = serde_json::from_value(p["mode"].clone())
@@ -260,19 +274,25 @@ pub async fn dispatch(
                     crate::wire::Transfer::from_json(Value::Object(args)),
                     text(p, "requestId")?.into(),
                     method == "auth.submit",
+                    false,
                 )
                 .await?
                 .json()
         }
+        "content.snapshot" => manager.content_snapshot(text(p, "id")?, text(p, "method")?, &p["args"]).await,
         "call" => {
-            manager
-                .call(
-                    text(p, "id")?,
-                    text(p, "method")?,
-                    p["args"].clone(),
-                    text(p, "requestId")?.into(),
-                )
-                .await?
+            let id = text(p, "id")?;
+            let method = text(p, "method")?;
+            let request_id = text(p, "requestId")?;
+            let snapshot = if p["saveSnapshot"] == true {
+                manager.content_ticket(id, method, &p["args"]).await
+            } else { None };
+            let result = manager.call_scoped(id, method, crate::wire::Transfer::from_json(p["args"].clone()),
+                request_id.into(), false, p["refreshHttp"] == true).await?.json();
+            if let Some((ticket, revision, private_requests)) = snapshot {
+                manager.save_content_snapshot(ticket, id, &revision, private_requests, result.clone()).await;
+            }
+            result
         }
         "cancel" => {
             manager.cancel(text(p, "requestId")?).await;
@@ -350,12 +370,13 @@ pub async fn dispatch(
         }
         "assets.prepare" => {
             manager
-                .prepare_assets(
+                .prepare_asset_batch(
                     text(p, "id")?,
                     p["assets"]
                         .as_array()
                         .ok_or_else(|| PluginError::invalid("缺少 assets"))?
                         .clone(),
+                    p["cacheArtwork"] == true,
                 )
                 .await?
         }

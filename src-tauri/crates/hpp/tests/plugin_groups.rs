@@ -120,7 +120,7 @@ async fn saved_group_pause_gates_runtime_and_legacy_entries_stay_enabled() {
     );
     assert_eq!(
         manager
-            .check_source("fixture.paused", "check", None)
+            .check_source("fixture.paused", "check", None, std::time::Duration::from_secs(3))
             .await
             .err()
             .unwrap()

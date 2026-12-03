@@ -22,12 +22,47 @@ pub(super) struct Outgoing {
     generation: Option<String>,
 }
 
+impl Outgoing {
+    fn credentialed(&self) -> bool {
+        self.generation.is_some() || self.headers.contains_key("cookie") || self.headers.contains_key("authorization")
+    }
+
+    pub(super) fn add_cache_validator(&mut self, name: &str, value: HeaderValue) {
+        if !self.credentialed() {
+            let name = if name == "if-none-match" { reqwest::header::IF_NONE_MATCH } else { reqwest::header::IF_MODIFIED_SINCE };
+            self.headers.insert(name, value);
+        }
+    }
+}
+
 pub(super) struct BufferedResponse {
     pub status: StatusCode,
     pub url: Url,
     pub headers: HeaderMap,
     pub bytes: Vec<u8>,
-    pub redacted: bool,
+    pub anonymous: bool,
+}
+
+impl BufferedResponse {
+    pub(super) fn validated(&self, response: &Self) -> Self {
+        let mut headers = self.headers.clone();
+        for name in ["age", "date"] {
+            headers.remove(name);
+        }
+        for name in ["age", "date", "etag", "last-modified", "cache-control", "expires", "vary"] {
+            if response.headers.contains_key(name) {
+                headers.remove(name);
+                for value in response.headers.get_all(name) {
+                    headers.append(name, value.clone());
+                }
+            }
+        }
+        Self { status: self.status, url: self.url.clone(), headers, bytes: self.bytes.clone(), anonymous: true }
+    }
+
+    pub(super) fn cache_size(&self) -> usize {
+        self.bytes.len() + self.headers.iter().map(|(name, value)| name.as_str().len() + value.len()).sum::<usize>()
+    }
 }
 
 pub(super) struct Flight {
@@ -123,6 +158,7 @@ impl Network {
         };
         self.check_cooldown(host)?;
         let client = self.client(&outgoing.target, cancel).await?;
+        let credentialed = outgoing.credentialed();
         let mut request = client
             .request(outgoing.method, outgoing.target.clone())
             .headers(outgoing.headers);
@@ -133,6 +169,9 @@ impl Network {
             _ = cancel.cancelled() => return Err(PluginError::cancelled()),
             value = request.send() => value.map_err(|e| PluginError::new("NETWORK", crate::proxy::connection_error(&e)))?,
         };
+        if credentialed {
+            response.extensions_mut().insert(super::CredentialedResponse);
+        }
         if self.receive_cookies(
             &outgoing.target,
             response.headers_mut(),
@@ -199,6 +238,7 @@ impl Network {
         follow: bool,
         max: usize,
         cancel: &CancellationToken,
+        validator: Option<(&'static str, HeaderValue)>,
     ) -> Result<Arc<BufferedResponse>> {
         let initial = target.origin();
         for hop in 0..=5 {
@@ -207,13 +247,18 @@ impl Network {
                 headers.remove("authorization");
                 headers.remove("cookie");
             }
-            let outgoing = self.outgoing(
+            let mut outgoing = self.outgoing(
                 target.clone(),
                 method.clone(),
                 headers.clone(),
                 body.clone(),
                 cookies,
             )?;
+            if hop == 0 {
+                if let Some((name, value)) = validator.as_ref() {
+                    outgoing.add_cache_validator(name, value.clone());
+                }
+            }
             let response = self.shared_hop(outgoing, follow, max, cancel).await?;
             if let Some(next) =
                 self.redirect(&target, response.status, &response.headers, follow, hop)?
@@ -251,7 +296,9 @@ impl Network {
             url: response.url().clone(),
             headers: response.headers().clone(),
             bytes,
-            redacted: response.extensions().get::<RedactedSetCookie>().is_some(),
+            anonymous: response.extensions().get::<RedactedSetCookie>().is_none()
+                && response.extensions().get::<super::CredentialedResponse>().is_none()
+                && !response.headers().contains_key("set-cookie"),
         }))
     }
 

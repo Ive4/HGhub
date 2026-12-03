@@ -3,12 +3,22 @@ import { onPluginAuthFailure, onPluginAuthSuccess, pluginCommand, pluginError, t
 import type { MediaItem } from "./protocol";
 import { clearMetadataCache } from './metadataCache';
 import { emptyUpdateState, pendingUpdates, tickPluginUpdates, type UpdateState } from "./updateClient";
-import { DEFAULT_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_CONCURRENCY, useSourceChecks } from "./useSourceChecks";
+import { DEFAULT_SOURCE_CHECK_CONCURRENCY, DEFAULT_SOURCE_CHECK_TIMEOUT, MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT, useSourceChecks } from "./useSourceChecks";
 
 export interface LocalProgress { pluginId: string; mediaId: string; playlistId?: string; episodeId: string; positionSec: number; durationSec?: number; at: number }
-export interface LibraryEntry { pluginId: string; mediaId: string; item: MediaItem; favorite: boolean; tracking: boolean; updatedAt: number; lastProgress?: LocalProgress; latestLabel?: string }
-export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number }
-const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY };
+export interface LibraryEntry {
+  pluginId: string;
+  mediaId: string;
+  item: MediaItem;
+  favorite: boolean;
+  tracking: boolean;
+  updatedAt: number;
+  lastProgress?: LocalProgress;
+  trackingPlaylistId?: string;
+  trackingUpdate?: { label: string; at: number };
+}
+export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number; sourceCheckTimeoutSec: number }
+const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY, sourceCheckTimeoutSec: DEFAULT_SOURCE_CHECK_TIMEOUT };
 function readPreferences(): Preferences {
   try {
     const raw = JSON.parse(localStorage.getItem("hpp.preferences") || "{}"), p = { ...defaults };
@@ -17,6 +27,8 @@ function readPreferences(): Preferences {
     if (raw.sectionOrder && typeof raw.sectionOrder === "object" && !Array.isArray(raw.sectionOrder)) p.sectionOrder = Object.fromEntries(Object.entries(raw.sectionOrder).filter(([,v]) => Array.isArray(v)).map(([id,v]) => [id, [...new Set((v as unknown[]).filter((id): id is string => typeof id === "string"))]]));
     if (Number.isInteger(raw.sourceCheckConcurrency) && raw.sourceCheckConcurrency >= 1 && raw.sourceCheckConcurrency <= MAX_SOURCE_CHECK_CONCURRENCY)
       p.sourceCheckConcurrency = raw.sourceCheckConcurrency;
+    if (Number.isInteger(raw.sourceCheckTimeoutSec) && raw.sourceCheckTimeoutSec >= 1 && raw.sourceCheckTimeoutSec <= MAX_SOURCE_CHECK_TIMEOUT)
+      p.sourceCheckTimeoutSec = raw.sourceCheckTimeoutSec;
     p.mature = raw.mature === true; p.playbackFallback = raw.playbackFallback !== false; p.autoNext = raw.autoNext !== false; p.homeAutoPlay = raw.homeAutoPlay !== false; return p;
   } catch { return defaults; }
 }
@@ -69,7 +81,7 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
     try { setPlugins(await pluginCommand<InstalledPlugin[]>("list")); setError(""); }
     catch (e) { setError(pluginError(e)); } finally { setReady(true); }
   }, []);
-  const sourceChecks = useSourceChecks(setPlugins, prefs.sourceCheckConcurrency, reload);
+  const sourceChecks = useSourceChecks(setPlugins, prefs.sourceCheckConcurrency, prefs.sourceCheckTimeoutSec, reload);
   useEffect(() => {
     void reload(); void refreshLibrary().catch(e => setError(pluginError(e)));
     const changed = () => { clearMetadataCache(); void reload(); void refreshLibrary().catch(e => setError(pluginError(e))); };

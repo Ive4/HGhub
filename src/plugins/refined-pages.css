@@ -230,7 +230,7 @@
   .refined-page .hpp-setting>label {min-width:0;width:100%}
   .refined-page .hpp-import,.refined-page .hpp-subscriptions,.refined-page .hpp-options {padding:12px}
   .refined-page .hpp-distribution-location {flex-wrap:wrap}
-  .refined-page .hpp-distribution-location input {flex-basis:100%;width:100%}
+  .refined-page .hpp-import .hpp-distribution-location textarea {flex-basis:100%;width:100%}
   .refined-page .hpp-local-library {grid-template-columns:repeat(3,minmax(0,1fr));gap:20px 10px}
   .refined-page .hpp-local-entry h3 {font-size:13px}
   .refined-page.legacy-settings>div:first-child>div:last-child {padding:8px 12px 16px}
@@ -308,7 +308,7 @@
 .hpp-plugins-page .plugin-distribution-grid>.hpp-error {grid-column:1/-1}
 .hpp-plugins-page .hpp-import>.hpp-distribution-buttons {margin-top:16px;gap:10px}
 .hpp-plugins-page .hpp-distribution-location {gap:8px;flex-wrap:nowrap}
-.hpp-plugins-page .hpp-distribution-location input {width:0;min-width:0;font-size:12px}
+.hpp-plugins-page .hpp-distribution-location textarea {font-size:12px}
 .hpp-plugins-page .hpp-distribution-location button {background:var(--hg-button-glass);color:var(--p-on);box-shadow:var(--hg-button-rim);font-size:12px}
 .hpp-plugins-page .plugin-local-import>.hpp-distribution-buttons {display:flex;flex-direction:column;align-items:stretch;gap:4px}
 .hpp-plugins-page .plugin-local-import button {font-size:13px;justify-content:flex-start;color:var(--p-on)}
@@ -453,7 +453,7 @@
 .refined-mobile .plugin-distribution-grid {display:flex;flex-direction:column;gap:20px;padding:0}
 .refined-mobile .plugin-distribution-grid>section {width:100%;padding:16px}
 .refined-mobile .hpp-distribution-location {flex-wrap:wrap}
-.refined-mobile .hpp-distribution-location input {flex-basis:100%;height:44px;width:100%;font-size:15px}
+.refined-mobile .hpp-import .hpp-distribution-location textarea {flex-basis:100%;width:100%;font-size:15px}
 .refined-mobile .hpp-distribution-location button {height:44px;width:100%;border-radius:12px;font-size:14px}
 .refined-mobile .plugin-local-import button {min-height:48px;font-size:15px}
 .refined-mobile.hpp-library-page>.hpp-library-tabs {display:flex;margin:4px 16px 2px;flex-shrink:0}

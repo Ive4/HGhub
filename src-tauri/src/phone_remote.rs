@@ -159,7 +159,7 @@ fn valid_address(address: SocketAddr) -> bool {
 }
 
 fn scanned(link: &str) -> Result<(Device, String), ClientError> {
-    const INVALID: &str = "请扫描 自由爱TV 电视端的手机遥控二维码。";
+    const INVALID: &str = "请扫描 FreeTV 电视端的手机遥控二维码。";
     let url = url::Url::parse(link.trim()).map_err(|_| error("qr", INVALID))?;
     let Some(url::Host::Ipv4(ip)) = url.host() else {
         return Err(error("qr", INVALID));
@@ -191,7 +191,7 @@ fn scanned(link: &str) -> Result<(Device, String), ClientError> {
     Ok((
         Device {
             id: id.into(),
-            name: "自由爱TV 电视".into(),
+            name: "FreeTV 电视".into(),
             address,
         },
         code.into(),
@@ -413,7 +413,7 @@ impl Client {
             .trim()
             .to_owned();
         let name = if name.is_empty() {
-            "自由爱TV 手机".into()
+            "FreeTV 手机".into()
         } else {
             name
         };

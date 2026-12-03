@@ -146,7 +146,7 @@
       else if(kind===2){current=stack.pop()||null;}
       return current || "";
     },
-    async install(factory, config, decodeXml, spider){
+    async install(factory, config, decodeXml, spider, miru){
       const {meta,settings,endpoint,media,webLogin}=JSON.parse(config), log={};
       for(const level of ["debug","info","warn","error"])log[level]=(...args)=>sync("log",{level,text:args.map(v=>v instanceof Uint8Array?`Uint8Array(${v.length})`:typeof v==="string"?v:(()=>{try{return JSON.stringify(v);}catch{return String(v);}})()).join(" ")});
       const codec={
@@ -162,7 +162,30 @@
         storage:{async get(key){const r=await host("storage.get",{key});return r.found?r.value:undefined;},set:(key,value,options={})=>host("storage.set",{key,value,...options}),delete:key=>host("storage.delete",{key}),keys:(prefix="")=>host("storage.keys",{prefix}),clear:()=>host("storage.clear",{})},
         html:{parse(html){scope();return node(sync("html.parse",{html}));}}
       };
-      function node(handle){return Object.freeze({get tag(){return sync("html.node",{handle,op:"tag"});},select:selector=>sync("html.node",{handle,op:"select",selector}).map(node),first(selector){return this.select(selector)[0]??null;},text:()=>sync("html.node",{handle,op:"text"}),ownText:()=>sync("html.node",{handle,op:"ownText"}),attr:name=>sync("html.node",{handle,op:"attr",name}),attrs:()=>sync("html.node",{handle,op:"attrs"}),html:()=>sync("html.node",{handle,op:"html"}),outerHtml:()=>sync("html.node",{handle,op:"outerHtml"}),parent(){const h=sync("html.node",{handle,op:"parent"});return h===null?null:node(h);},children:()=>sync("html.node",{handle,op:"children"}).map(node)});}
+      function node(handle) {
+        const operate = (op, args = {}) => sync("html.node", { handle, op, ...args });
+        return Object.freeze({
+          get tag() { return operate("tag"); },
+          select: selector => operate("select", { selector }).map(node),
+          first(selector) { return this.select(selector)[0] ?? null; },
+          text: () => operate("text"),
+          ownText: () => operate("ownText"),
+          attr: name => operate("attr", { name }),
+          attrs: () => operate("attrs"),
+          html: () => operate("html"),
+          outerHtml: () => operate("outerHtml"),
+          parent() {
+            const parent = operate("parent");
+            return parent === null ? null : node(parent);
+          },
+          children: () => operate("children").map(node),
+          ...(miru && {
+            rawText: () => operate("rawText"),
+            matches: selector => operate("matches", { selector }),
+            remove: selector => operate("remove", { selector }),
+          }),
+        });
+      }
       const bridge = spider && Object.freeze({
         scope,
         load(url) {
@@ -173,7 +196,8 @@
       });
       factoryMode=true;
       try {
-        plugin=await (bridge ? factory(hg,decodeXml,bridge) : decodeXml===undefined ? factory(hg) : factory(hg,decodeXml));
+        if (miru) plugin = await factory(hg, () => scope().signal);
+        else plugin=await (bridge ? factory(hg,decodeXml,bridge) : decodeXml===undefined ? factory(hg) : factory(hg,decodeXml));
       } finally { factoryMode=false; }
       if(!plugin||typeof plugin!=="object")throw new PluginError("INTERNAL","工厂必须返回插件对象");
       const available=[];

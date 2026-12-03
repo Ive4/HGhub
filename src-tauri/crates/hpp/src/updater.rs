@@ -168,22 +168,26 @@ impl Updater {
             .cloned()
             .ok_or_else(|| PluginError::new("NOT_FOUND", "订阅已移除"))
     }
-    pub(super) fn subscription_save(&self, mut preview: SubscriptionPreview) -> Result<()> {
-        let mut url =
-            url::Url::parse(&preview.location).map_err(|_| PluginError::invalid("订阅地址无效"))?;
-        url.set_fragment(None);
-        preview.location = url.to_string();
+    pub(super) fn subscriptions_save(&self, mut previews: Vec<SubscriptionPreview>) -> Result<()> {
+        for preview in &mut previews {
+            let mut url = url::Url::parse(&preview.location)
+                .map_err(|_| PluginError::invalid("订阅地址无效"))?;
+            url.set_fragment(None);
+            preview.location = url.to_string();
+        }
         self.change(|s| {
-            if let Some(existing) = s
-                .subscriptions
-                .iter_mut()
-                .find(|v| v.location == preview.location)
-            {
-                existing.name = preview.name;
-                existing.description = preview.description;
-                existing.kind = Some(preview.kind);
-            } else {
-                s.subscriptions.push(preview.into());
+            for preview in previews {
+                if let Some(existing) = s
+                    .subscriptions
+                    .iter_mut()
+                    .find(|v| v.location == preview.location)
+                {
+                    existing.name = preview.name;
+                    existing.description = preview.description;
+                    existing.kind = Some(preview.kind);
+                } else {
+                    s.subscriptions.push(preview.into());
+                }
             }
         })
     }
@@ -529,12 +533,12 @@ mod tests {
             })
             .unwrap();
         updater
-            .subscription_save(SubscriptionPreview {
+            .subscriptions_save(vec![SubscriptionPreview {
                 location: "https://list.example/index.json#fragment".into(),
                 name: "虚构列表".into(),
                 description: "test".into(),
                 kind: ImportKind::Hpp,
-            })
+            }])
             .unwrap();
         drop(updater);
         let updater = Updater::open(dir.path().into()).unwrap();

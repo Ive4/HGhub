@@ -69,7 +69,11 @@ try {
       distributionRequests.push({ path: url.pathname, headers: req.headers });
       if (url.pathname === "/distribution/start") { res.writeHead(302, { Location: "/distribution/set/list" }); return res.end(); }
       const content = distributionFiles.get(url.pathname);
-      res.writeHead(content === undefined ? 404 : 200, { "Content-Type": "application/octet-stream" }); return res.end(content);
+      res.writeHead(content === undefined ? 404 : 200, { "Content-Type": "application/octet-stream" });
+      if (url.pathname === "/distribution/miru/repo/fixture.video.js") {
+        return setTimeout(() => res.end(content), 1500);
+      }
+      return res.end(content);
     }
     upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"] });
     if (url.pathname === "/") { res.writeHead(200); return res.end("fixture root"); }
@@ -148,6 +152,87 @@ try {
     await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
     await page.getByRole("region", { name: "插件导入结果" }).getByText(/已安装，未启用/).waitFor();
     report.passed.push("Default automatic type, one fetch for an extensionless TVBox URL, saved concrete subscription kind, manual override and staged pasted code");
+    await installedTab(page);
+    const installedFilter = page.getByRole("searchbox", { name: "查找来源或订阅", exact: true });
+    await installedFilter.fill("过滤掉新来源");
+    await importTab(page);
+
+    distributionFiles.set("/distribution/miru/index.json", JSON.stringify([
+      { package: "fixture.video", name: "Miru 影视夹具", version: "v1.0.0", type: "bangumi", url: "fixture.video.js" },
+      { package: "fixture.manga", name: "Miru 漫画夹具", version: "v1.0.0", type: "manga", url: "fixture.manga.js" },
+    ]));
+    distributionFiles.set("/distribution/miru/repo/fixture.video.js", `// ==MiruExtension==
+// @name Miru 影视夹具
+// @package fixture.video
+// @version v1.0.0
+// @type bangumi
+// @webSite ${base}
+// ==/MiruExtension==
+const headers = { "X-Fixture-Token": "local-fixture" };
+export default class extends Extension {
+  async latest(page) { return page === 1 ? this.search("") : []; }
+  async search(kw) {
+    const data = await this.request("/search", { queryParameters: { query: kw }, headers });
+    return data.items.map(({id, cover}) => ({ url:id, title:"Miru 合成影像", cover, headers }));
+  }
+  async detail() { return { title:"Miru 合成影像", episodes:[{title:"正片", urls:[{name:"普通视频",url:"/clip.mp4"},{name:"HLS 视频",url:"/hls/list.m3u8"}]}] }; }
+  async watch(url) { return { type:url.endsWith(".mp4") ? "mp4" : "hls", url, headers }; }
+}`);
+    const miruUrl = `${base}/distribution/miru/index.json`;
+    const tvboxUrl = `${base}/distribution/batch-tvbox`;
+    const missingUrl = `${base}/distribution/missing-list`;
+    distributionFiles.set("/distribution/batch-tvbox", JSON.stringify({
+      name: "批量夹具", sites: [{ key: "batch", name: "批量片源", type: 1, api: "./vod" }],
+    }));
+    const addresses = `  ${tvboxUrl}\n\n${missingUrl}\n${miruUrl}\n${tvboxUrl}  `;
+    await address.fill(addresses);
+    assert.equal(await address.inputValue(), addresses);
+    await read.click();
+    await preview.getByText("已识别为 TVBox 源、Miru 扩展", { exact: true }).waitFor();
+    await preview.getByText(/HTTP 404/).waitFor();
+    assert.equal(await preview.getByRole("checkbox", { name: "选择 Miru 漫画夹具" }).isDisabled(), true);
+    assert.equal(distributionRequests.filter(request => request.path === "/distribution/batch-tvbox").length, 1);
+    assert.equal(distributionRequests.some(request => request.path.includes("/miru/repo/")), false);
+    await preview.getByRole("button", { name: "保存全部订阅（2）", exact: true }).click();
+    await page.getByRole("button", { name: "刷新订阅 · 批量夹具", exact: true }).waitFor();
+    const saved = JSON.parse(await readFile(join(data, "updates.json"), "utf8"));
+    assert.deepEqual(saved.subscriptions.map(({ location, kind }) => [location, kind]), [
+      [`${base}/distribution/tvbox`, "tvbox"], [tvboxUrl, "tvbox"], [miruUrl, "miru"],
+    ]);
+    assert.equal((await dispatch({ action: "list", params: {} })).value.length, 1);
+    report.passed.push("One paste and one save for mixed subscription lists, blank lines, duplicate URLs and partial read errors, with subscriptions persisted before plugin installation");
+    await preview.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).uncheck();
+    await preview.getByRole("button", { name: "导入所选（2）", exact: true }).click();
+    const importDialog = page.getByRole("dialog", { name: "导入进度", exact: true });
+    await importDialog.getByText("已处理 1 / 2", { exact: true }).waitFor({ timeout: 3500 });
+    await importDialog.getByText("已处理 2 / 2", { exact: true }).waitFor();
+    await importDialog.getByRole("button", { name: "查看已安装", exact: true }).click();
+    await page.getByRole("button", { name: "查看 Miru 影视夹具 的设置与日志", exact: true }).waitFor();
+    assert.equal(await installedFilter.inputValue(), "");
+    report.passed.push("Batch import shows live counts and immediately reveals newly installed sources despite a previous search filter");
+    const miruSwitch = page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true });
+    const enabledTrack = await miruSwitch.evaluate(node => getComputedStyle(node, "::before").backgroundColor);
+    await miruSwitch.click();
+    await page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true, checked: false }).waitFor();
+    assert.notEqual(await miruSwitch.evaluate(node => getComputedStyle(node, "::before").backgroundColor), enabledTrack);
+    await miruSwitch.click();
+    await page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true, checked: true }).waitFor();
+    report.passed.push("Enabled and disabled plugin switches have distinct tracks and preserve their checked states");
+    await importTab(page);
+    await page.getByRole("region", { name: "插件导入结果" }).getByText("Miru 影视夹具 · 已安装并启用", { exact: true }).waitFor();
+    const rail = page.getByRole("navigation", { name: "主导航" });
+    await rail.getByRole("button", { name: "搜索", exact: true }).click();
+    await page.getByRole("textbox", { name: "搜索所有插件" }).fill("Miru");
+    await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
+    await page.getByRole("button", { name: /Miru 合成影像/ }).click();
+    await page.getByRole("dialog", { name: "作品详情" }).getByRole("button", { name: "立即播放", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector(".mode-full video")?.currentTime > 0.2);
+    assert(upstream.some(request => request.url === "/search?query=Miru"));
+    assert(upstream.some(request => request.url === "/clip.mp4"));
+    await chooseEpisode(page, "HLS 视频");
+    await page.waitForFunction(() => document.querySelector(".mode-full video")?.currentTime > 0.2);
+    assert(upstream.some(request => request.url === "/hls/segment.m4s"));
+    report.passed.push("Miru index import, unsupported entry preview, search, MP4 decoding and HLS episode playback via the media proxy");
   } else if (process.argv.includes("--source-management")) {
     await testSourceManagement({ page, browser, dispatch, base, distributionFiles, output, report });
   } else if (process.argv.includes("--plugin-sync")) {
@@ -510,6 +595,7 @@ try {
   assert.equal(distributionRequests.some(r => r.path.endsWith("/source")), false);
   await page.getByRole("checkbox", { name: "选择 不下载条目", exact: true }).uncheck();
   await page.getByRole("button", { name: "导入所选（2）", exact: true }).click();
+  await page.getByRole("dialog", { name: "导入进度", exact: true }).getByRole("button", { name: "查看结果", exact: true }).click();
   await page.getByLabel("插件导入结果").getByText(/文件的 id 或 version 与列表不一致/).waitFor();
   await installedTab(page);
   await distributed.getByText("启用", { exact: true }).waitFor({ state: "attached" });

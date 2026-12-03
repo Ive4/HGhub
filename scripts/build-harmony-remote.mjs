@@ -73,7 +73,7 @@ writeFileSync(html, `<!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: http://127.0.0.1:*; media-src blob: http://127.0.0.1:*; connect-src http://127.0.0.1:* https://api.github.com; worker-src blob:; form-action 'none'; frame-src 'none'">
-<meta name="color-scheme" content="dark"><title>自由爱TV · 插件视频播放器</title>
+<meta name="color-scheme" content="dark"><title>FreeTV</title>
 <style>${style}</style></head>
 <body><div id="root"></div><script>${script.replace(/<\/script/gi, "<\\/script")}</script></body>
 </html>`);

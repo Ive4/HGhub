@@ -31,13 +31,24 @@ export interface FeedPresentation {
 }
 export interface FeedProps extends FeedPresentation {
   media: PreparedMedia | null; position: number; active?: boolean; preparing?: boolean; error?: string; onRetry?: () => void;
+  live?: boolean;
   onPosition: (t: number, duration?: number) => void; onFailure: () => void;
   onPlaying?: () => void; onStopped?: () => void; onEnded?: () => void;
   onBuffer?: (seconds: number) => void; onWaiting?: () => void;
 }
+
+function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
+  return <div role="status" className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+    <div className="hg-playback-loading">
+      <span className="hg-playback-loading-dots" aria-hidden="true"><span/><span/><span/></span>
+      {buffering ? "正在缓冲…" : "准备播放…"}
+    </div>
+  </div>;
+}
+
 /** Restored from 5f88442 Feed: shared desktop chrome and mobile gestures.
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
-export default function Feed({media, position, active=true, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting,
+export default function Feed({media, position, active=true, live=false, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting,
  title="", author="", sourceName, onBeginPlayback, onChooseSource, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, mode="full", onOpenDetail, panels={}, social, onPanelChange, onRemoteSources, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
   const store=useStore(), {muted,setMuted,volume,setVolume,isTv,desktopTvMode}=store;
@@ -56,10 +67,15 @@ const isTouch = isMobile && !isTv;
   const [duration, setDuration] = useState(0);
   const [vsize, setVsize] = useState({ w: 0, h: 0 });
   const [buffered, setBuffered] = useState(0);
-  const [playback, setPlayback] = useState<{ key: string; phase: 'loading' | 'playing' | 'paused' }>({ key: playKey, phase: 'loading' });
+  const [playback, setPlayback] = useState<{ key: string; phase: 'loading' | 'playing' | 'paused'; hasPlayed: boolean }>({
+    key: playKey, phase: 'loading', hasPlayed: false,
+  });
   const phase = preparing || playback.key !== playKey ? 'loading' : playback.phase;
   const paused = phase === 'paused', waiting = phase === 'loading';
-  const setPhase = (phase: typeof playback.phase) => setPlayback({ key: playKey, phase });
+  const buffering = !preparing && playback.key === playKey && playback.hasPlayed;
+  const setPhase = (phase: typeof playback.phase) => setPlayback(previous => ({
+    key: playKey, phase, hasPlayed: phase === 'playing' || (previous.key === playKey && previous.hasPlayed),
+  }));
   const [controlsLocked, setControlsLocked] = useState(false);
   const [rate, setRate] = useState(1);
   const [err, setErr] = useState("");
@@ -666,9 +682,7 @@ const isTouch = isMobile && !isTv;
                       </button>
                     </div>
                   )}
-                  {waiting && !err && !paused && (
-                    <div role="status" aria-label="正在加载视频" className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none"><div className="w-9 h-9 spinner" /></div>
-                  )}
+                  {waiting && !err && <PlaybackLoading buffering={buffering}/>}
                   {err && (
                     <div className="absolute inset-0 z-30 flex items-center justify-center pointer-events-none">
                       <div className="rounded-xl p-5 flex flex-col items-center gap-3 text-[13px] hg-ink-2 pointer-events-auto" style={{ background: "rgba(0,0,0,.74)" }}>
@@ -766,8 +780,9 @@ const isTouch = isMobile && !isTv;
                 </div>
               ) : (
                 <div className="absolute inset-0">
-                  {posterUrl && <img src={posterUrl} alt="" className="w-full h-full object-contain"/>}{!error && <div className="absolute inset-0 flex items-center justify-center text-white/60 text-xs">正在准备播放…</div>}
+                  {posterUrl && <img src={posterUrl} alt="" className="w-full h-full object-contain"/>}
                   <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />
+                  {!error && <PlaybackLoading/>}
                 </div>
               )}
 
@@ -876,6 +891,8 @@ const isTouch = isMobile && !isTv;
           visible={active && (!isDesktop || !idle || paused || !!panel)}
           seekEnabled={active && !controlsLocked}
           seekKey={playKey}
+          seekPreviewMedia={media && isDesktop && !isTv && !live ? media : undefined}
+          seekPreviewReady={!waiting}
           nextDisabled={!onNextEpisode}
           nextTitle="下一集"
           onToggle={() => videoRef.current?.toggle()}

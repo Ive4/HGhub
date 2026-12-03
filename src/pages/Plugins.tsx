@@ -212,6 +212,18 @@ function PluginManagement({ plugins, reload, focusId = "", onBack }: { plugins: 
     }
   };
   const [expanded, setExpanded] = useState<Record<string, number>>({});
+  const revealImported = (items: InstalledPlugin[]) => {
+    setFilter("");
+    setKindFilter("all");
+    setSourceFilter("all");
+    setExpanded(previous => {
+      const next = { ...previous };
+      for (const group of groupPlugins(items)) {
+        if (group.address) next[group.key] = Math.max(next[group.key] || 0, 20);
+      }
+      return next;
+    });
+  };
   const orderedPlugins = useMemo(() => [...plugins].sort((a,b) => {
     const ai=prefs.order.indexOf(a.meta.id), bi=prefs.order.indexOf(b.meta.id);
     return (ai<0?Number.MAX_SAFE_INTEGER:ai)-(bi<0?Number.MAX_SAFE_INTEGER:bi);
@@ -340,7 +352,8 @@ function PluginManagement({ plugins, reload, focusId = "", onBack }: { plugins: 
       ]}/>
     </nav>
   </header><div className="hpp-scroll"><div className="hpp-content">
-    <div hidden={tab !== "import"} className="plugin-import-layout"><PluginDistribution plugins={plugins} reload={reload} /></div>
+    <div hidden={tab !== "import"} className="plugin-import-layout"><PluginDistribution plugins={plugins} reload={reload}
+      onImported={revealImported} onViewInstalled={() => { setSyncOpen(false); setSelection(null); setTab("installed"); }}/></div>
     <div hidden={tab !== "installed"}>
     <div className={`refined-plugin-workspace${detailOpen ? " has-selection" : ""}`}><div className="refined-plugin-list">
     <div className="source-management-tools">

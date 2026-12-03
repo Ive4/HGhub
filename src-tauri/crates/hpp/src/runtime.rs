@@ -1,4 +1,5 @@
 use crate::{
+    miru,
     model::Meta,
     native::{Logs, Native},
     network::Network,
@@ -29,10 +30,23 @@ use tokio_util::sync::CancellationToken;
 mod spider;
 
 const PRELUDE: &str = include_str!("prelude.js");
+const MIRU_ADAPTER: &str = concat!(
+    "(() => {\n",
+    include_str!("xpath.js"),
+    include_str!("miru.js"),
+    include_str!("miru_content.js"),
+    "\nreturn setupMiru;\n})()"
+);
+const MIRU_CRYPTO: &str = concat!(
+    "(() => { const module = {exports:{}}; let exports = module.exports;\n",
+    include_str!("../../../vendor/crypto-js/crypto-js.js"),
+    "\nreturn module.exports; })()"
+);
 type Tokens = Arc<Mutex<HashMap<String, CancellationToken>>>;
 struct Engine {
     api: Persistent<Object<'static>>,
     factory: RefCell<Option<Persistent<Function<'static>>>>,
+    miru: Cell<bool>,
     context: Context,
     runtime: Runtime,
     native: Rc<RefCell<Native>>,
@@ -152,6 +166,7 @@ impl Engine {
         Ok(Self {
             api,
             factory: RefCell::new(None),
+            miru: Cell::new(false),
             context,
             runtime,
             native,
@@ -190,19 +205,56 @@ impl Engine {
         *self.initialization_deadline.borrow_mut() = Some(deadline);
         *self.slice.borrow_mut() = Instant::now();
         let result = (|| {
-            let (namespace, promise) = self
+            let miru = miru::has_header(source).then(|| miru::metadata(source)).transpose()?;
+            self.miru.set(miru.is_some());
+            let (namespace, promise, adapt) = self
                 .context
                 .with(|ctx| -> rquickjs::Result<_> {
+                    let adapt = if let Some((_, config)) = &miru {
+                        let crypto: Object = ctx.eval(MIRU_CRYPTO)?;
+                        let setup: Function = ctx.eval(MIRU_ADAPTER)?;
+                        let adapter: Object = setup.call((config.to_string(), crypto.clone()))?;
+                        let globals = ctx.globals();
+                        globals.set("CryptoJS", crypto)?;
+                        globals.set("window", globals.clone())?;
+                        globals.set("global", globals.clone())?;
+                        for name in ["Extension", "fetch", "md5"] {
+                            globals.set(name, adapter.get::<_, JsValue>(name)?)?;
+                        }
+                        Some(Persistent::save(&ctx, adapter.get::<_, Function>("adapt")?))
+                    } else {
+                        None
+                    };
                     let (module, promise) =
                         Module::declare(ctx.clone(), "plugin", source)?.eval()?;
                     Ok((
                         Persistent::save(&ctx, module.namespace()?),
                         Persistent::save(&ctx, promise),
+                        adapt,
                     ))
                 })
                 .map_err(|e| self.error(e))?;
             self.wait_initialization::<()>(promise, deadline)?;
             *self.slice.borrow_mut() = Instant::now();
+            if let Some((meta, _)) = miru {
+                let exported = self.context.with(|ctx| -> rquickjs::Result<bool> {
+                    let ns = namespace.restore(&ctx)?;
+                    let Some(export) = ns.get::<_, Option<Function>>("default")? else {
+                        return Ok(false);
+                    };
+                    let adapt = adapt.expect("Miru adapter loaded").restore(&ctx)?;
+                    let factory: Function = adapt.call((export,))?;
+                    *self.factory.borrow_mut() = Some(Persistent::save(&ctx, factory));
+                    Ok(true)
+                }).map_err(|e| self.error(e))?;
+                if !exported {
+                    return Err(PluginError::invalid("Miru 脚本缺少默认导出，请使用 export default class"));
+                }
+                if Instant::now() >= deadline {
+                    return Err(PluginError::timeout());
+                }
+                return Ok(meta);
+            }
             let raw = self
                 .context
                 .with(|ctx| -> rquickjs::Result<Value> {
@@ -311,6 +363,8 @@ impl Engine {
                     } else {
                         install.call((factory, config, decode_xml))?
                     }
+                } else if self.miru.get() {
+                    install.call((factory, config, rquickjs::Undefined, rquickjs::Undefined, true))?
                 } else {
                     install.call((factory, config))?
                 };

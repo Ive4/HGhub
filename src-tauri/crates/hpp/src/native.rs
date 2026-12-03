@@ -316,6 +316,7 @@ impl Native {
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| "#document".into())),
                     "text" => json!(node.text().split_whitespace().collect::<Vec<_>>().join(" ")),
+                    "rawText" => json!(node.text().to_string()),
                     "ownText" => json!(node
                         .immediate_text()
                         .split_whitespace()
@@ -329,19 +330,21 @@ impl Native {
                         .collect::<BTreeMap<_, _>>()),
                     "html" => json!(node.inner_html().to_string()),
                     "outerHtml" => json!(node.html().to_string()),
-                    "select" => {
+                    "select" | "matches" | "remove" => {
                         let sel = string("selector")?;
                         let matcher = dom_query::Matcher::new(&sel)
                             .map_err(|_| PluginError::invalid("CSS 选择器无效"))?;
-                        selected = Some(
-                            dom_query::Selection::from(node)
-                                .select_matcher(&matcher)
-                                .nodes()
-                                .iter()
-                                .map(|n| n.id)
-                                .collect::<Vec<_>>(),
-                        );
-                        Value::Null
+                        if v["op"] == "matches" {
+                            json!(node.is_element() && node.is_match(&matcher))
+                        } else {
+                            let matches = dom_query::Selection::from(node).select_matcher(&matcher);
+                            if v["op"] == "remove" {
+                                matches.remove();
+                            } else {
+                                selected = Some(matches.nodes().iter().map(|n| n.id).collect());
+                            }
+                            Value::Null
+                        }
                     }
                     "children" => {
                         selected = Some(node.element_children().iter().map(|n| n.id).collect());

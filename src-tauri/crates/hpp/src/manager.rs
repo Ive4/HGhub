@@ -610,10 +610,16 @@ impl PluginManager {
         allow_downgrade: bool,
         install_only: bool,
     ) -> Result<PluginInfo> {
+        let origin = crate::miru::has_header(&code).then(|| PluginOrigin {
+            kind: crate::miru::KIND.into(),
+            location: source.clone().unwrap_or_else(|| "粘贴的内容".into()),
+            manifest: None,
+            manifest_name: None,
+        });
         self.install_code(
             code,
             source,
-            None,
+            origin,
             allow_downgrade,
             Some(!install_only),
             None,

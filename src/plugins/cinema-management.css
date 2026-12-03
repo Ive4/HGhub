@@ -135,12 +135,12 @@
   width: 46px;
   height: 26px;
   border-radius: 999px;
-  background: var(--hg-quiet-button-glass);
-  box-shadow: var(--hg-quiet-button-rim);
+  background: var(--p-s3);
+  box-shadow: inset 0 0 0 1px var(--surface-border);
 }
 .hpp-plugins-page.cinema-management .plugin-enable-switch[aria-checked=true]::before {
-  background: var(--hg-button-glass);
-  box-shadow: var(--hg-button-rim);
+  background: var(--p-success);
+  box-shadow: none;
 }
 .hpp-plugins-page.cinema-management .plugin-enable-switch::after { content: none; }
 .hpp-plugins-page.cinema-management .plugin-enable-switch span {
@@ -148,7 +148,7 @@
   background: var(--p-mut);
 }
 .hpp-plugins-page.cinema-management .plugin-enable-switch[aria-checked=true] span {
-  transform: translateX(20px); background: var(--p-on);
+  transform: translateX(20px); background: var(--p-bg);
 }
 .hpp-plugins-page.cinema-management .plugin-reorder-handle { height: 44px; }
 .hpp-plugins-page.cinema-management .plugin-source-status {
@@ -219,7 +219,7 @@
 .hpp-plugins-page.cinema-management .hpp-distribution-preview { scroll-margin: 16px; }
 .hpp-plugins-page.cinema-management .hpp-distribution-preview h2:focus-visible { outline: 2px solid var(--hg-focus); outline-offset: 3px; }
 .hpp-plugins-page.cinema-management .hpp-distribution-results p + p { margin-top: 8px; }
-.hpp-plugins-page.cinema-management .hpp-distribution-location input { min-height: 42px; }
+.hpp-plugins-page.cinema-management .hpp-distribution-location button { min-height: 42px; }
 .hpp-plugins-page.cinema-management .hpp-subscription { flex-wrap: wrap; }
 .hpp-plugins-page.cinema-management .hpp-subscription > div { flex: 1 1 200px; min-width: 0; }
 .hpp-plugins-page.cinema-management .hpp-distribution-buttons button { max-width: 100%; }
@@ -255,14 +255,13 @@
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-import,
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-preview { order: 0; }
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-location { flex-wrap: wrap; }
-.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-location input { width: 100%; }
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-read-kind select,
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-buttons button,
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-form button,
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-setting button { min-height: 44px; }
 .refined-mobile.hpp-plugins-page.cinema-management .refined-plugin-filter,
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-read-kind select,
-.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-location input,
+.refined-mobile.hpp-plugins-page.cinema-management .hpp-distribution-location textarea,
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-form-field :is(input,select,textarea),
 .refined-mobile.hpp-plugins-page.cinema-management .hpp-setting :is(input:not([type=checkbox]),select) { font-size: 16px; }
 .refined-mobile.hpp-plugins-page.cinema-management .plugin-config-sync { padding: 14px; }
@@ -303,7 +302,7 @@
   overflow-wrap: anywhere;
 }
 .source-check-evidence .source-check-label { white-space: normal; }
-.source-invalid-dialog {
+:is(.source-invalid-dialog,.hpp-import-dialog) {
   width: min(100% - 30px, 480px);
   max-height: 82vh;
   max-height: 82dvh;
@@ -314,8 +313,11 @@
   background: var(--p-s2);
   color: var(--p-on);
 }
-.source-invalid-dialog::backdrop { background: #0009; }
-.source-invalid-dialog h2 { margin: 0 0 8px; font-size: 18px; font-weight: 650; }
+:is(.source-invalid-dialog,.hpp-import-dialog)::backdrop { background: #0009; }
+:is(.source-invalid-dialog,.hpp-import-dialog) h2 { margin: 0 0 8px; font-size: 18px; font-weight: 650; }
+.hpp-import-dialog progress { width: 100%; accent-color: var(--p-success); }
+.hpp-import-dialog p { margin-block: 8px; overflow-wrap: anywhere; }
+.hpp-import-dialog .hpp-distribution-buttons { justify-content: flex-end; margin-top: 16px; }
 .source-invalid-dialog ul { max-height: 42vh; overflow: auto; }
 .source-invalid-dialog li label { display: flex; gap: 10px; align-items: start; padding: 8px 0; }
 .source-invalid-dialog input { width: 18px; height: 18px; flex: none; accent-color: var(--p-primary); }

@@ -82,11 +82,15 @@ pub async fn dispatch(
         ),
         "updates.dismiss" => json!(manager.dismiss_update(text(p, "id")?)?),
         "subscriptions.save" => {
-            json!(
-                manager
-                    .subscription_save(text(p, "token")?, text(p, "location")?)
-                    .await?
-            )
+            let token = text(p, "token")?;
+            let state = if let Some(locations) = p.get("locations") {
+                let locations: Vec<String> = serde_json::from_value(locations.clone())
+                    .map_err(|_| PluginError::invalid("订阅地址必须是一组文本"))?;
+                manager.subscriptions_save(token, &locations).await?
+            } else {
+                manager.subscription_save(token, text(p, "location")?).await?
+            };
+            json!(state)
         }
         "subscriptions.remove" => json!(manager.subscription_remove(text(p, "id")?).await?),
         "subscriptions.refresh" => json!(
@@ -124,7 +128,7 @@ pub async fn dispatch(
                 None
             } else {
                 Some(serde_json::from_value(p["kind"].clone())
-                    .map_err(|_| PluginError::invalid("请选择自动识别、HGhub 插件、TVBox 源或 Kazumi 规则"))?)
+                    .map_err(|_| PluginError::invalid("请选择自动识别、HGhub 插件、TVBox 源、Kazumi 规则或 Miru 扩展"))?)
             };
             let input = match (p.get("locations"), p.get("content")) {
                 (Some(locations), None) => ImportInput::Locations(serde_json::from_value(locations.clone())
@@ -148,6 +152,7 @@ pub async fn dispatch(
                 )
                 .await?
         ),
+        "distribution.progress" => json!(manager.import_progress(text(p, "requestId")?)),
         "distribution.discard" => {
             manager.discard_import(text(p, "token")?);
             Value::Null

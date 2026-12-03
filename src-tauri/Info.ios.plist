@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>查找并遥控同一局域网中运行自由爱TV的电视。</string>
+  <string>查找并遥控同一局域网中运行 FreeTV 的电视。</string>
   <key>NSBonjourServices</key>
   <array>
     <string>_hghub-remote._tcp</string>
   </array>
   <key>NSCameraUsageDescription</key>
-  <string>扫描自由爱TV电视端上的遥控二维码。</string>
+  <string>扫描 FreeTV 电视端上的遥控二维码。</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>在手机上识别电视遥控语音指令。</string>
 </dict>

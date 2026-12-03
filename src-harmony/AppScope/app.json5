@@ -1,7 +1,7 @@
 {
   "app": {
     "bundleName": "com.freelove.player",
-    "vendor": "自由爱TV",
+    "vendor": "FreeTV",
     "versionCode": 1000,
     "versionName": "0.1.0",
     "icon": "$media:app_icon",

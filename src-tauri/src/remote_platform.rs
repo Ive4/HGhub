@@ -71,12 +71,12 @@ pub async fn call<T: serde::de::DeserializeOwned>(
     _: &str,
     _: impl serde::Serialize,
 ) -> Result<T, String> {
-    Err("此功能需要 自由爱TV 手机 App。".into())
+    Err("此功能需要 FreeTV 手机 App。".into())
 }
 
 #[cfg(not(mobile))]
 pub fn sign(_: &tauri::AppHandle, _: String) -> Result<Signature, String> {
-    Err("此功能需要 自由爱TV 手机 App。".into())
+    Err("此功能需要 FreeTV 手机 App。".into())
 }
 
 pub struct Advertisement(#[cfg(desktop)] mdns_sd::ServiceDaemon);
@@ -131,11 +131,11 @@ pub async fn advertise(
         let short_id = &id[..6];
         let service = ServiceInfo::new(
             "_hghub-remote._tcp.local.",
-            &format!("FreeLoveTV PC {short_id}"),
+            &format!("FreeTV PC {short_id}"),
             &format!("hghub-{short_id}.local."),
             endpoint.address,
             port,
-            &[("id", id), ("name", "自由爱TV 电脑")][..],
+            &[("id", id), ("name", "FreeTV 电脑")][..],
         )
         .map_err(|err| err.to_string())?;
         let advertisement = Advertisement(ServiceDaemon::new().map_err(|err| err.to_string())?);

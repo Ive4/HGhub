@@ -35,6 +35,7 @@ function readPreferences(): Preferences {
 const Ctx = createContext<{
   plugins: InstalledPlugin[]; sources: InstalledPlugin[]; discoverySources: InstalledPlugin[]; library: LibraryEntry[]; error: string; ready: boolean;
   reload: () => Promise<void>; refreshLibrary: () => Promise<void>; prefs: Preferences; setPrefs: (p: Partial<Preferences>) => void;
+  publishInstalled: (items: InstalledPlugin[]) => void;
   setPluginOrder: (previous: string[], next: string[]) => void;
   put: (pluginId: string, item: MediaItem, changes?: { favorite?: boolean; tracking?: boolean; latestLabel?: string }) => Promise<void>;
   authPrompt: { id: string; message: string } | null; clearAuth: () => void;
@@ -77,9 +78,23 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
   }, []);
   useEffect(() => { try { localStorage.setItem("hpp.preferences", JSON.stringify(prefs)); } catch { setError("无法保存显示偏好"); } }, [prefs]);
   const refreshLibrary = useCallback(async () => { setLibrary(await pluginCommand<LibraryEntry[]>("library.list")); }, []);
+  const listGeneration = useRef(0);
   const reload = useCallback(async () => {
-    try { setPlugins(await pluginCommand<InstalledPlugin[]>("list")); setError(""); }
-    catch (e) { setError(pluginError(e)); } finally { setReady(true); }
+    const generation = ++listGeneration.current;
+    try {
+      const next = await pluginCommand<InstalledPlugin[]>("list");
+      if (generation === listGeneration.current) { setPlugins(next); setError(""); }
+    } catch (e) {
+      if (generation === listGeneration.current) setError(pluginError(e));
+    } finally { if (generation === listGeneration.current) setReady(true); }
+  }, []);
+  const publishInstalled = useCallback((items: InstalledPlugin[]) => {
+    if (!items.length) return;
+    setPlugins(previous => {
+      const next = new Map(previous.map(plugin => [plugin.meta.id, plugin]));
+      for (const plugin of items) next.set(plugin.meta.id, plugin);
+      return [...next.values()];
+    });
   }, []);
   const sourceChecks = useSourceChecks(setPlugins, prefs.sourceCheckConcurrency, prefs.sourceCheckTimeoutSec, reload);
   useEffect(() => {
@@ -94,5 +109,5 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
   }), [plugins, prefs]);
   const discoverySources = useMemo(() => sources.filter(source => !source.sourceInvalid), [sources]);
   const put = useCallback(async (pluginId: string, item: MediaItem, changes = {}) => { await pluginCommand("library.put", { pluginId, item, ...changes }); await refreshLibrary(); }, [refreshLibrary]);
-  return <Ctx.Provider value={{ plugins, sources, discoverySources, library, error, ready, reload, refreshLibrary, prefs, setPrefs, setPluginOrder, put, authPrompt, clearAuth: () => setAuthPrompt(null), updates, refreshUpdates, sourceChecks }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ plugins, sources, discoverySources, library, error, ready, reload, publishInstalled, refreshLibrary, prefs, setPrefs, setPluginOrder, put, authPrompt, clearAuth: () => setAuthPrompt(null), updates, refreshUpdates, sourceChecks }}>{children}</Ctx.Provider>;
 }

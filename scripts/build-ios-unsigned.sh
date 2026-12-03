@@ -48,7 +48,7 @@ xcodebuild build \
   TOOLCHAIN_DIR="$XCODE_TOOLCHAIN" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 
-APP="$ROOT/build_output/Build/Products/release-iphoneos/自由爱TV.app"
+APP="$ROOT/build_output/Build/Products/release-iphoneos/FreeTV.app"
 EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
 test -s "$APP/$EXECUTABLE"
 test -s "$APP/assets/remote-speech/NOTICE.txt"
@@ -63,7 +63,7 @@ fi
 PACKAGE_DIR=$(mktemp -d)
 mkdir -p "$PACKAGE_DIR/Payload"
 cp -R "$APP" "$PACKAGE_DIR/Payload/"
-IPA="$ROOT/artifacts/FreeLoveTV_${VERSION}_ios.ipa"
+IPA="$ROOT/artifacts/FreeTV_${VERSION}_ios.ipa"
 (cd "$PACKAGE_DIR" && ditto -c -k --sequesterRsrc --keepParent Payload "$IPA")
 unzip -tq "$IPA"
-unzip -Z1 "$IPA" | grep -Fx 'Payload/自由爱TV.app/Info.plist' >/dev/null
+unzip -Z1 "$IPA" | grep -Fx 'Payload/FreeTV.app/Info.plist' >/dev/null

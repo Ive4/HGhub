@@ -246,7 +246,8 @@ pub(crate) fn code(rule: &Value, id: &str, name: &str, version: &str) -> String 
     });
     let config = json!(rule.to_string());
     format!(
-        "export const meta = {meta};\nconst rule = JSON.parse({config});\n{}\n{}",
+        "export const meta = {meta};\nconst rule = JSON.parse({config});\n{}\n{}\n{}",
+        include_str!("xpath.js"),
         include_str!("kazumi.js"),
         include_str!("kazumi_media.js")
     )

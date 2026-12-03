@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="app-icon.svg" width="88" height="88" alt="HGhub 图标" />
+  <img src="app-icon.svg" width="88" height="88" alt="FreeTV 图标" />
 </p>
 
-<h1 align="center">HGhub</h1>
+<h1 align="center">FreeTV</h1>
 
 <p align="center">一个通过插件连接内容的通用视频播放器。</p>
 
@@ -14,9 +14,9 @@
   <a href="https://github.com/Minireel/HGhub/issues">反馈问题</a>
 </p>
 
-HGhub 将浏览、搜索、播放和个人片库放在同一个应用中。通过导入 JavaScript 插件，你可以接入不同内容来源，并使用统一的界面观看与管理内容。
+FreeTV 将浏览、搜索、播放和个人片库放在同一个应用中。通过导入 JavaScript 插件，你可以接入不同内容来源，并使用统一的界面观看与管理内容。
 
-**应用不内置内容源，不分发第三方插件，也不提供官方源列表。** 首次使用需自行导入插件，无需注册 HGhub 账号；来源要求登录时，由对应插件提供登录入口。
+**应用不内置内容源，不分发第三方插件，也不提供官方源列表。** 首次使用需自行导入插件，无需注册账号；来源要求登录时，由对应插件提供登录入口。
 
 ## 核心体验
 

@@ -115,7 +115,7 @@ export default function ApplicationSettings({ onBack, managePlugins, setDesktopT
           }} aria-label="打开缓存设置">打开 <IChevR size={14}/></button>
         </Setting>
       </Section>
-      <Section title="关于"><Setting icon={<IInfo size={16}/>} title={`自由爱TV ${APP_VERSION}`} description="由用户自行导入内容源与解析器的插件视频播放器"/><AppUpdateSetting/></Section>
+      <Section title="关于"><Setting icon={<IInfo size={16}/>} title={`FreeTV ${APP_VERSION}`} description="由用户自行导入内容源与解析器的插件视频播放器"/><AppUpdateSetting/></Section>
     </div></div></div>
     <SourcePicker opening={picker} plugins={available} close={()=>setPicker(null)} manage={managePlugins}/>
   </div>;

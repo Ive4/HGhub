@@ -24,6 +24,8 @@
 
 目录导入专项：`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test distribution --test automatic_updates` 覆盖不透明 URI 适配、只读取勾选条目、身份不符、错误隔离、预览取消及更新回归。运行 `node scripts/sync-android-network.mjs` 后，在 `src-tauri/gen/android` 执行 `./gradlew.bat :app:testX86_64DebugUnitTest -x :app:rustBuildX86_64Debug` 验证 Android 中文/编码/子目录路径及越界拒绝。设备另验系统授权、取消选择、不同文件提供者、重启后重新授权和保留数据安装。
 
+Miru 专项运行 `cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test miru`。本地脚本和索引夹具通过真实 QuickJS 验证导入、身份校验、订阅更新、分页、分集和播放数据。构建 `dev_host` 后运行 `node scripts/test-plugins.mjs --import-auto`，在浏览器验证索引导入、搜索、MP4 起播和切换 HLS 分集。用外部仓库验收时，分别记录可导入、初始化、列表和搜索、详情、取流与媒体字节抽查结果。
+
 日志/卸载专项：`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --lib native::logs` 检查 240 行/分钟、2000 行保留、单行含 details 的 2 KiB 限制与丢弃计数；`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test log_limits` 检查插件日志、校验告警和业务错误共用限额。`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --lib runtime::lifecycle_tests` 检查正常卸载通知、禁止 I/O、抛错/死循环/挂起 Promise 的停用耗时，以及中断运行时跳过通知。
 
 初始化专项：`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --test runtime_initialization` 检查挂起 Promise 和持续微任务均受 5 秒总预算限制、多个短同步片段可累计超过 1 秒、同步死循环被中断，以及工厂不可调用 HTTP/存储/Cookie/HTML/定时器。`cargo test --manifest-path src-tauri/crates/hpp/Cargo.toml --lib runtime::initialization_tests` 检查取消初始化后线程释放资源。

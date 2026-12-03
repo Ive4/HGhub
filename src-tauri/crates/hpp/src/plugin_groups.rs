@@ -12,6 +12,7 @@ impl IndexEntry {
         let manifest = origin.manifest.as_ref()?;
         let kind = match origin.kind.as_str() {
             crate::kazumi::KIND => "kazumi",
+            crate::miru::KIND => "miru",
             kind if crate::tvbox::Origin::from_kind(kind).is_some() => "tvbox",
             _ => "hpp",
         };

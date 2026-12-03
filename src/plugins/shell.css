@@ -74,7 +74,7 @@
 .hpp-import textarea{background:var(--p-bg)}
 .hpp-subscriptions{margin-bottom:20px}
 .hpp-import .hpp-distribution-location{flex-wrap:wrap}
-.hpp-distribution-location input{min-width:160px}
+.hpp-import .hpp-distribution-location textarea{flex:1;min-width:0;height:auto;margin:0;padding:10px 12px;font-family:inherit}
 .hpp-options{padding-top:20px}
 .hpp-library-page .hpp-content{padding-top:6px}
 .hpp-page button.hpp-library-plugins{display:flex;align-items:center;width:100%;padding:16px;text-align:left;gap:14px;background:var(--p-s1);border:1px solid var(--surface-border);border-radius:10px;margin:0 0 20px}

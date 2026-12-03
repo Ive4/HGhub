@@ -263,7 +263,7 @@ export function TvRemotePanel({ remote, onClose }: {
         {code && seconds > 0 && <div className="tv-remote-pair flex items-center gap-5">
           <img className="h-40 w-40 shrink-0 rounded-lg bg-white" alt="手机遥控二维码" src={`data:image/svg+xml,${encodeURIComponent(code.svg)}`}/>
           <div>
-            <p>用自由爱TV App 或系统相机扫码。</p>
+            <p>用 FreeTV App 或系统相机扫码。</p>
             <p role="status" className="mt-2 text-mut">{seconds} 秒内有效</p>
           </div>
         </div>}

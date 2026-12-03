@@ -18,6 +18,7 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
         media:{getDetail({id}){return {...item(Number(id.split("-")[1])),playlists:[{id:"main",label:"正片",episodes}]};},resolvePlayback({mediaId,episodeId,playlistId}){
           if(mediaId==="film-3" && (playlistId!==undefined || episodeId!=="entry-direct"))throw new Error("Direct episode identity changed");
           if(mediaId==="film-4" && (playlistId!=="main" || episodeId!=="episode-2"))throw new Error("Playlist episode identity changed");
+          if(mediaId==="film-0" && episodeId==="episode-2")return {streams:[{url:${JSON.stringify(base)}+"/hls/list.m3u8",format:"hls",label:"原画"}]};
           return {streams:[{url:${JSON.stringify(base)}+"/clip.mp4",format:"progressive",label:"原画"}]};}}};};`;
   const imported = await dispatch({ action: "import", params: { code } });
   assert(imported.ok, JSON.stringify(imported));
@@ -29,8 +30,36 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   await page.evaluate(() => localStorage.setItem("hpp.preferences", JSON.stringify({ autoNext: false })));
-  await page.reload();
+  let releasePrepare;
+  const pendingPrepare = new Promise(resolve => { releasePrepare = resolve; });
+  const delayPrepare = async route => {
+    if (route.request().postDataJSON().action === "media.prepare") await pendingPrepare;
+    await route.fallback();
+  };
+  const ipc = "**/__hpp_test_ipc";
+  await page.route(ipc, delayPrepare);
+  const preview = page.locator(".mode-preview");
+  const preparation = preview.getByRole("status").getByText("准备播放…", { exact: true });
+  try {
+    await page.reload();
+    await preparation.waitFor({ timeout: 5000 });
+  } finally {
+    releasePrepare();
+    await page.unroute(ipc, delayPrepare);
+  }
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > .2);
+  await preparation.waitFor({ state: "hidden" });
+  const buffering = preview.getByRole("status").getByText("正在缓冲…", { exact: true });
+  const video = preview.locator("video");
+  await video.dispatchEvent("waiting");
+  await buffering.waitFor({ timeout: 3000 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const loadingDot = preview.locator(".hg-playback-loading-dots > span").first();
+  assert.equal(await loadingDot.evaluate(dot => getComputedStyle(dot).animationName), "none");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await video.dispatchEvent("playing");
+  await buffering.waitFor({ state: "hidden" });
+  report.passed.push("Playback shows separate startup and buffering messages, respects reduced motion, and removes loading after playing");
   const shot = (p, name) => p.screenshot({ animations: "disabled", path: join(output, name + ".png") });
   const button = (p, name) => p.getByRole("button", { name, exact: true });
   const details = p => p.getByRole("dialog", { name: "作品详情" });
@@ -85,6 +114,37 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(page,"取消窗口置顶").click();
   assert.equal(await page.evaluate(()=>window.__HPP_TEST_WINDOW_COMMANDS__.filter(c=>c.endsWith("start_dragging")).length),2,"window action buttons do not drag");
   await shot(page, "desktop-playing");
+  const seek = page.getByRole("slider", { name: "播放进度", exact: true });
+  const seekPreview = page.locator(".desktop-seek-preview");
+  const previewFrame = seekPreview.locator("canvas");
+  const mainVideo = page.locator(".mode-full video");
+  await mainVideo.evaluate(v => {
+    v.currentTime = .2;
+    v.addEventListener("seeked", () => v.dataset.seekCount = "0", { once: true });
+  });
+  await page.waitForFunction(() => document.querySelector(".mode-full video")?.dataset.seekCount === "0");
+  await mainVideo.evaluate(v => v.addEventListener("seeking", () => v.dataset.seekCount = String(Number(v.dataset.seekCount) + 1)));
+  const seekBounds = await seek.boundingBox();
+  await seek.hover({ position: { x: Math.round(seekBounds.width * .75), y: 10 } });
+  await previewFrame.waitFor({ timeout: 5000 });
+  assert.equal(await seekPreview.innerText(), "00:04");
+  const laterFrame = await previewFrame.evaluate(canvas => canvas.toDataURL());
+  assert.equal(await mainVideo.getAttribute("data-seek-count"), "0", "hover leaves playback position alone");
+  assert.equal(await mainVideo.evaluate(v => v.paused), false, "hover keeps playback running");
+  await seek.hover({ position: { x: 1, y: 10 } });
+  await previewFrame.waitFor({ timeout: 5000 });
+  assert.equal(await seekPreview.innerText(), "00:00");
+  assert.notEqual(await previewFrame.evaluate(canvas => canvas.toDataURL()), laterFrame, "different times show different frames");
+  const card = await seekPreview.boundingBox();
+  assert(card.x >= seekBounds.x - 1, "preview stays within the bar at its left edge");
+  await mainVideo.hover();
+  await seekPreview.waitFor({ state: "detached" });
+  await seek.click({ position: { x: Math.round(seekBounds.width * .5), y: 10 } });
+  await page.waitForFunction(() => {
+    const v = document.querySelector(".mode-full video");
+    return v?.dataset.seekCount !== "0" && !v?.seeking && v?.currentTime >= 2.9;
+  });
+  assert.equal(await mainVideo.getAttribute("data-seek-count"), "1", "click commits one seek");
   await button(page, "更多").click();
   await button(page, "画质与线路").click();
   await button(page.getByRole("complementary", { name: "画质与线路", exact: true }), "刷新播放").waitFor();
@@ -99,6 +159,12 @@ export async function testWatchExperience({ page, browser, dispatch, base, ui, r
   await button(page, "第2集").click();
   await page.waitForFunction(old => document.querySelector("video")?.getAttribute("src") !== old, src);
   await page.keyboard.press("Escape");
+  await seek.hover({ position: { x: Math.round(seekBounds.width * .7), y: 10 } });
+  await previewFrame.waitFor({ timeout: 5000 });
+  assert.equal(await seekPreview.innerText(), "00:04");
+  await mainVideo.hover();
+  await seekPreview.waitFor({ state: "detached" });
+  report.passed.push("Mouse hover shows MP4 and HLS seek frames while playback continues; clicking still seeks once");
   await page.locator("video").hover();
   await button(page, "全屏").click();
   await page.waitForFunction(() => !!document.fullscreenElement);

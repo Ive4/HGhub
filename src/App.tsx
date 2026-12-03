@@ -167,7 +167,7 @@ function Application() {
       ...(app.cardColumns?{"--hg-card-cols":app.cardColumns}:{}),
     } as React.CSSProperties}>
     {!isMobile&&!app.watching&&<DesktopTitleBar/>}
-    {isTv&&<header className="hg-tv-header" hidden={!!top || app.watching}><span className="hg-tv-brand"><img src="/logo.svg" alt=""/>自由爱TV</span><MainNavigation tv onManage={()=>manage()}/></header>}
+    {isTv&&<header className="hg-tv-header" hidden={!!top || app.watching}><span className="hg-tv-brand"><img src="/logo.svg" alt=""/>FreeTV</span><MainNavigation tv onManage={()=>manage()}/></header>}
     <div className="relative flex-1 min-h-0 flex hg-app-body"><main className={`relative flex-1 min-w-0 overflow-hidden win-main ${app.watching?"is-watching-main":app.theater?"is-theater-main":""}`}>
       <div className="absolute inset-0" data-route-surface={app.tab==="home"&&!top||undefined} inert={app.tab!=="home"||!!top} hidden={app.tab!=="home"||!!top}>
         <ImmersiveHome active={app.tab==="home"&&!top} open={open} manage={manage} settings={app.openSettings}/>

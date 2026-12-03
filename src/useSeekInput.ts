@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from "react";
 
 type Props = {
-  time: number; duration: number; enabled?: boolean; resetKey?: string;
+  time: number; duration: number; enabled?: boolean; resetKey?: string; hoverEnabled?: boolean;
   onSeek: (time: number, input: string) => void;
   onInteraction?: (phase: string, input: string, target: number, pointerTarget?: number) => void;
 };
 
 /** Preview pointer movement locally; commit a single seek on release. Keyboard stays native. */
-export function useSeekInput({ time, duration, enabled = true, resetKey, onSeek, onInteraction }: Props) {
+export function useSeekInput({ time, duration, enabled = true, resetKey, hoverEnabled = false, onSeek, onInteraction }: Props) {
   const [preview, setPreview] = useState<number | null>(null);
+  const [hover, setHover] = useState<{ time: number; key: typeof resetKey } | null>(null);
   const pointer = useRef<{ id: number; x: number; moved: boolean; target: number; el: HTMLInputElement } | null>(null);
   const latest = useRef({ onSeek, onInteraction }); latest.current = { onSeek, onInteraction };
   const seekable = enabled && Number.isFinite(duration) && duration > 0;
@@ -19,23 +20,33 @@ export function useSeekInput({ time, duration, enabled = true, resetKey, onSeek,
   const cancel = () => {
     const p = pointer.current;
     if (p) latest.current.onInteraction?.("cancel", p.moved ? "drag" : "click", p.target);
-    release(); setPreview(null);
+    release(); setPreview(null); setHover(null);
   };
   useEffect(() => { cancel(); }, [seekable, duration, resetKey]);
+  useEffect(() => { if (!hoverEnabled) setHover(null); }, [hoverEnabled]);
   useEffect(() => () => { release(); }, []);
   const targetAt = (e: PointerEvent<HTMLInputElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     return rect.width ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * duration : 0;
   };
+  const updateHover = (e: PointerEvent<HTMLInputElement>) => {
+    if (seekable && hoverEnabled && e.pointerType === "mouse" && e.buttons === 0) {
+      setHover({ time: targetAt(e), key: resetKey });
+    }
+  };
   const displayTime = preview ?? time;
   return {
     time: displayTime,
+    hoverTime: seekable && hoverEnabled && hover && hover.key === resetKey ? hover.time : null,
     inputProps: {
       disabled: !seekable, min: 0, max: seekable ? duration : 1, step: .01,
       value: Math.max(0, Math.min(displayTime, seekable ? duration : 0)),
       style: { touchAction: "none" },
+      onPointerEnter: updateHover,
+      onPointerLeave: () => setHover(null),
       onPointerDown: (e: PointerEvent<HTMLInputElement>) => {
         if (!seekable || e.button !== 0 || pointer.current) return;
+        setHover(null);
         e.preventDefault();
         e.currentTarget.focus({ preventScroll: true });
         const target = targetAt(e);
@@ -47,7 +58,8 @@ export function useSeekInput({ time, duration, enabled = true, resetKey, onSeek,
       },
       onPointerMove: (e: PointerEvent<HTMLInputElement>) => {
         const p = pointer.current;
-        if (!p || p.id !== e.pointerId) return;
+        if (!p) { updateHover(e); return; }
+        if (p.id !== e.pointerId) return;
         if (Math.abs(e.clientX - p.x) > 3) p.moved = true;
         p.target = targetAt(e); setPreview(p.target);
         latest.current.onInteraction?.("change", p.moved ? "drag" : "click", p.target);

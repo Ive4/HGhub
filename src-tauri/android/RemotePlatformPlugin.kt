@@ -138,7 +138,7 @@ class RemotePlatformPlugin(private val activity: Activity) : Plugin(activity) {
         override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) {}
       }
       val service = NsdServiceInfo().apply {
-        serviceName = "FreeLoveTV " + args.id.take(6)
+        serviceName = "FreeTV " + args.id.take(6)
         serviceType = SERVICE
         port = args.port
         setAttribute("id", args.id)
@@ -290,7 +290,7 @@ class RemotePlatformPlugin(private val activity: Activity) : Plugin(activity) {
   fun scanQr(invoke: Invoke) {
     activity.runOnUiThread {
       val intent = ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-        .setBeepEnabled(false).setOrientationLocked(false).setPrompt("扫描 自由爱TV 电视的遥控二维码")
+        .setBeepEnabled(false).setOrientationLocked(false).setPrompt("扫描 FreeTV 电视的遥控二维码")
         .createScanIntent(activity)
       startActivityForResult(invoke, intent, "onScanResult")
     }

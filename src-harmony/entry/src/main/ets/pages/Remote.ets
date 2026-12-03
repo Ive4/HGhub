@@ -111,7 +111,7 @@ class Bridge {
           return await this.native(command);
       }
     } catch (cause) {
-      const reply: ErrorReply = { ok: false, error: { code: 'unavailable', message: cause.message || '自由爱TV操作失败。' } };
+      const reply: ErrorReply = { ok: false, error: { code: 'unavailable', message: cause.message || 'FreeTV 操作失败。' } };
       return JSON.stringify(reply);
     }
   }

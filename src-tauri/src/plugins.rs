@@ -61,6 +61,7 @@ pub async fn pick_plugin_files(app: tauri::AppHandle, kind: Option<ImportKind>) 
             Some(ImportKind::Hpp) => ("HGhub 插件或列表", &["js", "mjs", "json"]),
             Some(ImportKind::TvBox) => ("TVBox 配置", &["json"]),
             Some(ImportKind::Kazumi) => ("Kazumi 规则或列表", &["json"]),
+            Some(ImportKind::Miru) => ("Miru 扩展或索引", &["js", "mjs", "json"]),
         };
         app.dialog()
             .file()

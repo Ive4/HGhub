@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { fmtTime } from "../format";
 import { registerBackHandler } from "../back";
 import { useSeekInput } from "../useSeekInput";
+import type { PreparedMedia } from "../plugins/client";
+import SeekPreview from "./SeekPreview";
 import { IPip, IHeart, IHeartF, IList, IMore, ICheck, ICompress, IExpand, ILockF, INext, IPauseF, IPlayF, IVol, IVolMute } from "../icons";
 
 type Props = {
@@ -20,6 +22,8 @@ type Props = {
   visible?: boolean;
   seekEnabled?: boolean;
   seekKey?: string;
+  seekPreviewMedia?: Pick<PreparedMedia, "url" | "format">;
+  seekPreviewReady: boolean;
   nextDisabled?: boolean;
   nextTitle?: string;
   onToggle: () => void;
@@ -40,11 +44,11 @@ const clock = (s: number) => fmtTime(Math.max(0, s || 0)).padStart(5, "0");
 export default function PlayerControls({
   isTv,
   favorite=false, onFavorite, mobile=false, onEpisodes, onMore, paused, time, duration, buffered = 0, rate, muted, volume, theater = false, fullscreen = false,
-  visible = true, seekEnabled = true, seekKey, nextDisabled = false, nextTitle = "下一个", onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onTheater, onFullscreen, onNext, onPrevious,
+  visible = true, seekEnabled = true, seekKey, seekPreviewMedia, seekPreviewReady, nextDisabled = false, nextTitle = "下一个", onToggle, onSeek, onSeekInteraction, onRate, onMute, onVolume, onPip, onLock, onTheater, onFullscreen, onNext, onPrevious,
 }: Props) {
   const [speedOpen, setSpeedOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
-  const seek = useSeekInput({ time, duration, enabled: seekEnabled, resetKey: seekKey, onInteraction: onSeekInteraction,
+  const seek = useSeekInput({ time, duration, enabled: seekEnabled, resetKey: seekKey, hoverEnabled: !!seekPreviewMedia, onInteraction: onSeekInteraction,
     onSeek: (target, input) => onSeek(target, `desktop_${input}`) });
   const pct = duration ? Math.min(100, (seek.time / duration) * 100) : 0;
 
@@ -66,6 +70,9 @@ export default function PlayerControls({
           <span className="desktop-seek-played" style={{ width: `${pct}%` }} />
         </div>
         <input aria-label="播放进度" type="range" data-tv-step={isTv ? 5 : undefined} {...seek.inputProps} />
+        {seekPreviewMedia && seek.hoverTime !== null && (
+          <SeekPreview key={seekKey} media={seekPreviewMedia} ready={seekPreviewReady} time={seek.hoverTime} duration={duration} label={clock(seek.hoverTime)} />
+        )}
       </div>
 
       {mobile ? <div className="hg-mobile-control-row"><button aria-label="锁定播放控制" onClick={onLock}><ILockF size={22}/></button><button aria-label="全屏" onClick={onFullscreen}><IExpand size={24}/></button></div> : <div className="desktop-control-row">

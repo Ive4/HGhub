@@ -9,6 +9,7 @@ mod kazumi;
 pub mod library;
 pub mod manager;
 pub mod media;
+mod miru;
 pub mod model;
 mod native;
 mod network;

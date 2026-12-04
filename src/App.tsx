@@ -6,6 +6,7 @@ import { MainNavigation, DesktopTitleBar } from "./components/DesktopChrome";
 import ResizeHandles from "./components/ResizeHandles";
 import Plugins from "./pages/Plugins";
 import { HostProvider, useHost } from "./plugins/HostContext";
+import PluginImportToast from "./plugins/PluginImportToast";
 import { BrowseFrame, PluginRecommendations, PluginCategory, PluginSearch } from "./plugins/BrowsePages";
 import PluginMediaDetail from "./plugins/PluginMediaDetail";
 import LibraryPage from "./plugins/LibraryPage";
@@ -175,7 +176,7 @@ function Application() {
       <div className="absolute inset-0" data-route-surface={app.tab!=="home"&&!top||undefined} inert={!!top} hidden={app.tab==="home"||smartSettingsOpen}>{app.tab!=="home"&&(!top||top.kind==="media"||smartSettingsOpen)&&(app.tab==="category"?<PluginCategory open={open} manage={manage} openContent={(kind,pluginId)=>app.push({kind,pluginId})}/>:app.tab==="search"?<PluginSearch open={open} manage={manage}/>:<LibraryPage open={open} active={!top}
         tvRemoteEnabled={remote.enabled} openTvRemote={()=>setRemoteOpen(true)}/>)}</div>
       {app.stack.map((page,i)=><div key={page.key} data-route-surface={page===top||undefined} data-tv-scope={isTv&&page===top||undefined} data-tv-local={remoteAvailable&&(page.kind==="settings"||page.kind==="plugins")||undefined} inert={remoteAvailable&&page!==top} className={`absolute inset-0 ${page.kind==="media"?"":"bg-bg"} ${i===app.stack.length-1?"z-30":i===app.stack.length-2&&top?.kind==="media"&&!app.watching?"pointer-events-none":"invisible pointer-events-none"}`}>
-        {page.kind==="plugins" ? <Plugins onBack={app.pop} focusId={page.focusId}/>
+        {page.kind==="plugins" ? <Plugins onBack={app.pop} focusId={page.focusId} importResultId={page.importResultId}/>
           : page.kind==="settings" ? <ApplicationSettings onBack={app.pop} managePlugins={()=>manage()}
             setDesktopTvMode={setDesktopTvMode} changingTvMode={changingTvMode}/>
           : page.kind==="cacheSettings" ? <CacheSettings onBack={app.pop}/>
@@ -187,6 +188,7 @@ function Application() {
       </div>)}
       {host.authPrompt&&<div className="hpp-global-auth" role="status"><span>{host.authPrompt.message}</span><button onClick={()=>manage(host.authPrompt?.id)}>前往插件登录</button><button onClick={host.clearAuth}>关闭</button></div>}
       {pendingUpdates(host.updates).length>0&&!top&&<div className="hpp-global-updates" role="status"><span>{pendingUpdates(host.updates).length} 个插件有更新{host.updates.policy.autoInstall?"，将在播放结束后安装":""}</span><button onClick={()=>manage()}>查看插件更新</button></div>}
+      <PluginImportToast result={host.pluginImport.result} onView={app.openPluginImport}/>
     </main></div>
     {showMobileNav&&<MainNavigation mobile/>}
     {remoteOpen&&!remote.approval&&<TvRemotePanel remote={remote} onClose={()=>setRemoteOpen(false)}/>}

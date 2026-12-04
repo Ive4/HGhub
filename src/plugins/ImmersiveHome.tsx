@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler } from "react";
 import { registerBackHandler } from "../back";
+import LoadingStatus from "../components/LoadingStatus";
 import { IClose, IGrid, IPlayF } from "../icons";
 import { libraryKey, useHost, type LibraryEntry, type LocalProgress } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
 import type { Category, MediaItem, Page, Section } from "./protocol";
 import { usePluginRequests } from "./usePluginRequests";
 import PluginMediaDetail from "./PluginMediaDetail";
+import PluginListFeedback from "./PluginListFeedback";
 import { Notice, type OpenMedia } from "./BrowsePages";
 import { useStore } from "../store";
 import { useAssetUrls } from './MediaCards';
@@ -25,7 +27,7 @@ const shuffle = <T,>(items: T[]) => {
 export const playbackSources = (sources: InstalledPlugin[]) => sources.filter(p => p.methods.includes("media.resolvePlayback") && ["feed.list", "home.getSections", "catalog.list"].some(m => p.methods.includes(m)));
 
 export default function ImmersiveHome(props: { open: OpenMedia; manage: () => void; settings: () => void; active?: boolean }) {
-  const { prefs, sources, discoverySources, ready, library, plugins } = useHost();
+  const { prefs, sources, discoverySources, pluginList, reload, library, plugins } = useHost();
   const app = useStore();
   const [started, setStarted] = useState(false);
   const [selecting, setSelecting] = useState<SourcePickerOpening>(null);
@@ -40,11 +42,11 @@ export default function ImmersiveHome(props: { open: OpenMedia; manage: () => vo
   const recent = library.filter((entry): entry is LibraryEntry & { lastProgress: LocalProgress } =>
     !!entry.lastProgress && (prefs.mature || !plugins.find(p=>p.meta.id===entry.pluginId)?.meta.mature))
     .sort((a,b)=>b.lastProgress.at-a.lastProgress.at).slice(0,3);
-  const showRecent = active && !app.watching && !app.fs && !app.clean && recent.length > 0;
+  const showRecent = pluginList.kind === "ready" && active && !app.watching && !app.fs && !app.clean && recent.length > 0;
   const choose: MouseEventHandler<HTMLButtonElement> = event => setSelecting(event.detail > 0 ? "pointer" : "keyboard");
   return <div className={"cinema-home"+(showRecent?" has-history":"")}>
     <div className="cinema-home-stage">
-      {paused ? <div className="cinema-home-empty">{!ready ? <p>正在加载…</p> : <>
+      {paused ? <div className="cinema-home-empty">{pluginList.kind !== "ready" ? <PluginListFeedback state={pluginList} retry={reload} media/> : <>
         <h1>{hasSelection?"首页播放已暂停":available.length?"选择首页片源":"添加片源后开始观看"}</h1>
         {hasSelection && <button aria-label="开始首页播放" title="开始首页播放" onClick={() => setStarted(true)}><IPlayF size={22}/></button>}
         <button onClick={available.length ? choose : props.manage}>{available.length ? "选择片源" : "添加片源"}</button>
@@ -77,6 +79,7 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
   const chosen = host.prefs.homeMode === "all" ? available : host.prefs.homeIds.flatMap(id => available.find(p => p.meta.id === id) || []).slice(0, host.prefs.homeMode === "single" ? 1 : undefined);
   const signature = chosen.map(p => p.meta.id + p.revision).join("|");
   const [queue, setQueue] = useState<QueueItem[]>([]), [index, setIndex] = useState(0), [busy, setBusy] = useState(false);
+  const [settledSignature, setSettledSignature] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<QueueItem | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({}), [round, setRound] = useState(0);
   const pages = useRef(new Map<string, SourcePage>()), generation = useRef(0), loading = useRef(false), ids = useRef(new Set<string>());
@@ -135,6 +138,7 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
     }));
     if (epoch !== generation.current) return;
     setMore(chosen.some(p => !pages.current.get(p.meta.id)?.done));
+    setSettledSignature(signature);
     loading.current = false; setBusy(false);
   };
   useEffect(() => {
@@ -148,6 +152,7 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
   const next = () => { if (!active) return; if (index + 1 < queue.length) setIndex(index + 1); else if (more && !busy) void load(true); };
   const previous = () => { if (active) setIndex(Math.max(0, index - 1)); };
   const current = queue[index];
+  const loadingContent = chosen.length > 0 && (busy || settledSignature !== signature);
   const snapshotCover = !current && (snapshot?.item.backdrop || snapshot?.item.cover);
   const [snapshotPoster] = useAssetUrls(snapshot?.plugin.meta.id || "", snapshotCover ? [snapshotCover] : []);
   const before = queue[index - 1], after = queue[index + 1];
@@ -163,13 +168,21 @@ function HomePlayback({ open, manage, settings, active = true }: { open: OpenMed
   }, [active, after?.plugin.meta.id, after?.plugin.revision, after?.item.id]);
   return <div className="legacy-home">
     {current ? <PluginMediaDetail key={JSON.stringify([current.plugin.meta.id,current.plugin.revision,current.item.id])} active={active} plugin={current.plugin} mediaId={current.item.id} entryEpisodeId={current.item.entryEpisodeId} entryItem={current.item} manage={manage} onSwitch={(pluginId,mediaId,start)=>app.push({kind:"media",pluginId,mediaId,start})} presentation={{mode:"preview",onChooseSource:settings,title:current.item.title,queueIndex:index,total:queue.length,onNext:index+1<queue.length||more?next:undefined,onPrevious:index?previous:undefined,nextPreview:after?{title:after.item.title,poster:afterPoster}:undefined,previousPreview:before?{title:before.item.title,poster:beforePoster}:undefined}}/>
-      : <div className="cinema-home-empty">{snapshotPoster&&<img src={snapshotPoster} alt="" className="w-auto max-w-1/2 max-h-[42vh] rounded-lg object-contain"/>}<h1>{snapshot?.item.title ?? (busy?"正在加载…":available.length?"暂无可播放内容":"添加片源后开始观看")}</h1>{!busy&&<button onClick={available.length?settings:manage}>{available.length?"选择片源":"添加片源"}</button>}</div>}
+      : <div className="cinema-home-empty">
+        {snapshotPoster && <img src={snapshotPoster} alt="" className="w-auto max-w-1/2 max-h-[42vh] rounded-lg object-contain"/>}
+        {snapshot && <h1>{snapshot.item.title}</h1>}
+        {host.pluginList.kind !== "ready" ? <PluginListFeedback state={host.pluginList} retry={host.reload} media/>
+          : loadingContent ? <LoadingStatus media>正在加载首页内容…</LoadingStatus> : <>
+            {!snapshot && <h1>{available.length ? "暂无可播放内容" : "添加片源后开始观看"}</h1>}
+            <button onClick={available.length ? settings : manage}>{available.length ? "选择片源" : "添加片源"}</button>
+          </>}
+      </div>}
     {!!Object.keys(errors).length&&<details className="hpp-home-errors"><summary>{Object.keys(errors).length} 个片源暂不可用</summary>{Object.values(errors).map(e=><Notice key={e} error={e}/>)}<button onClick={()=>void load()}>重试片源</button></details>}
   </div>;
 }
 
 export function SourcePicker({ opening, plugins, close, manage }: { opening: SourcePickerOpening; plugins: InstalledPlugin[]; close: () => void; manage: () => void }) {
-  const { prefs, setPrefs } = useHost(), ref = useRef<HTMLDialogElement>(null);
+  const { prefs, setPrefs, pluginList, reload } = useHost(), ref = useRef<HTMLDialogElement>(null);
   const onClose = useRef(close);
   onClose.current = close;
   const [mode, setMode] = useState(prefs.homeMode), [ids, setIds] = useState(prefs.homeIds);
@@ -197,6 +210,7 @@ export function SourcePicker({ opening, plugins, close, manage }: { opening: Sou
     <div className="hpp-picker-heading"><div><h2 id="source-picker-title">选择首页片源</h2><p>从选中的片源随机播放，选择会自动记住</p></div><button aria-label="关闭片源选择" onClick={event => dismiss(event.detail > 0)}><IClose size={20}/></button></div>
     <div className="hpp-segmented" role="group" aria-label="片源选择模式">{([["single", "单选"], ["multiple", "多选"], ["all", "全选"]] as const).map(([id, title]) => <button key={id} aria-pressed={mode === id} onClick={() => { setMode(id); if (id === "single") setIds(ids.filter(v => plugins.some(p => p.meta.id === v)).slice(0, 1)); }}>{title}</button>)}</div>
     <div className="hpp-picker-list">{plugins.map(p => <label key={p.meta.id}><span className="hpp-plugin-icon"><IGrid size={20}/></span><span><strong>{p.meta.name}</strong><small>{p.meta.description || "已启用的数据源"}</small></span><input name="home-source" type={mode === "single" ? "radio" : "checkbox"} disabled={mode === "all"} checked={mode === "all" || ids.includes(p.meta.id)} onChange={e => setIds(mode === "single" ? [p.meta.id] : e.target.checked ? [...ids, p.meta.id] : ids.filter(id => id !== p.meta.id))}/></label>)}</div>
-    {!plugins.length && <p className="hpp-muted">还没有可播放的片源。</p>}<footer><button onClick={() => { dismiss(); manage(); }}>管理插件</button><button onClick={() => { setMode("multiple"); setIds([]); }}>清空选择</button><button className="primary" onClick={event => { setPrefs({ homeMode: mode, homeIds: ids }); dismiss(event.detail > 0); }}>保存选择</button></footer>
+    {!plugins.length && (pluginList.kind !== "ready" ? <PluginListFeedback state={pluginList} retry={reload}/>
+      : <p className="hpp-muted">还没有可播放的片源。</p>)}<footer><button onClick={() => { dismiss(); manage(); }}>管理插件</button><button onClick={() => { setMode("multiple"); setIds([]); }}>清空选择</button><button className="primary" onClick={event => { setPrefs({ homeMode: mode, homeIds: ids }); dismiss(event.detail > 0); }}>保存选择</button></footer>
   </dialog>;
 }

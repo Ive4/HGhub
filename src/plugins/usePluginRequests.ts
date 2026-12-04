@@ -17,7 +17,7 @@ export function usePluginRequests() {
     generation.current++;
     for (const requestId of pending.current) void pluginCommand("cancel", { requestId }).catch(() => {});
   }, []);
-  const request = useCallback(async <T,>(action: string, params: Record<string, unknown> = {}, requestId = crypto.randomUUID()): Promise<T> => {
+  const request = useCallback(async <T,>(action: string, params: Record<string, unknown> = {}, requestId: string = crypto.randomUUID()): Promise<T> => {
     if (!mounted.current) throw { code: "CANCELLED", message: "页面已关闭" };
     pending.current.add(requestId);
     try {

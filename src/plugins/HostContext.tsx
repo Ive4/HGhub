@@ -3,6 +3,7 @@ import { onPluginAuthFailure, onPluginAuthSuccess, pluginCommand, pluginError, t
 import type { MediaItem } from "./protocol";
 import { clearMetadataCache } from './metadataCache';
 import { emptyUpdateState, pendingUpdates, tickPluginUpdates, type UpdateState } from "./updateClient";
+import { usePluginImport } from "./usePluginImport";
 import { DEFAULT_SOURCE_CHECK_CONCURRENCY, DEFAULT_SOURCE_CHECK_TIMEOUT, MAX_SOURCE_CHECK_CONCURRENCY, MAX_SOURCE_CHECK_TIMEOUT, useSourceChecks } from "./useSourceChecks";
 
 export interface LocalProgress { pluginId: string; mediaId: string; playlistId?: string; episodeId: string; positionSec: number; durationSec?: number; at: number }
@@ -18,6 +19,10 @@ export interface LibraryEntry {
   trackingUpdate?: { label: string; at: number };
 }
 export interface Preferences { homeMode: "all" | "single" | "multiple"; homeIds: string[]; order: string[]; hiddenHomeIds: string[]; hiddenSections: string[]; sectionOrder: Record<string, string[]>; searchMode: "all" | "single" | "multiple"; searchIds: string[]; mature: boolean; playbackFallback: boolean; autoNext: boolean; homeAutoPlay: boolean; sourceCheckConcurrency: number; sourceCheckTimeoutSec: number }
+export type PluginListState =
+  | { kind: "loading" }
+  | { kind: "ready"; refreshError: string }
+  | { kind: "failed"; error: string };
 const defaults: Preferences = { homeMode: "all", homeIds: [], order: [], hiddenHomeIds: [], hiddenSections: [], sectionOrder: {}, searchMode: "all", searchIds: [], mature: false, playbackFallback: true, autoNext: true, homeAutoPlay: true, sourceCheckConcurrency: DEFAULT_SOURCE_CHECK_CONCURRENCY, sourceCheckTimeoutSec: DEFAULT_SOURCE_CHECK_TIMEOUT };
 function readPreferences(): Preferences {
   try {
@@ -33,19 +38,21 @@ function readPreferences(): Preferences {
   } catch { return defaults; }
 }
 const Ctx = createContext<{
-  plugins: InstalledPlugin[]; sources: InstalledPlugin[]; discoverySources: InstalledPlugin[]; library: LibraryEntry[]; error: string; ready: boolean;
+  plugins: InstalledPlugin[]; sources: InstalledPlugin[]; discoverySources: InstalledPlugin[]; library: LibraryEntry[]; error: string; pluginList: PluginListState;
   reload: () => Promise<void>; refreshLibrary: () => Promise<void>; prefs: Preferences; setPrefs: (p: Partial<Preferences>) => void;
   publishInstalled: (items: InstalledPlugin[]) => void;
   setPluginOrder: (previous: string[], next: string[]) => void;
   put: (pluginId: string, item: MediaItem, changes?: { favorite?: boolean; tracking?: boolean; latestLabel?: string }) => Promise<void>;
   authPrompt: { id: string; message: string } | null; clearAuth: () => void;
   updates: UpdateState; refreshUpdates: () => Promise<void>;
+  pluginImport: ReturnType<typeof usePluginImport>;
   sourceChecks: ReturnType<typeof useSourceChecks>;
 }>(null!);
 export const useHost = () => useContext(Ctx);
 export const libraryKey = (pluginId: string, mediaId: string) => JSON.stringify([pluginId, mediaId]);
 export function HostProvider({ children }: { children: React.ReactNode }) {
-  const [plugins, setPlugins] = useState<InstalledPlugin[]>([]), [library, setLibrary] = useState<LibraryEntry[]>([]), [error, setError] = useState(""), [ready, setReady] = useState(false);
+  const [plugins, setPlugins] = useState<InstalledPlugin[]>([]), [library, setLibrary] = useState<LibraryEntry[]>([]), [error, setError] = useState("");
+  const [pluginList, setPluginList] = useState<PluginListState>({ kind: "loading" });
   const [prefs, setPreferences] = useState<Preferences>(readPreferences);
   const [authPrompt, setAuthPrompt] = useState<{ id: string; message: string } | null>(null);
   const [updates, setUpdates] = useState(emptyUpdateState), startup = useRef<Promise<UpdateState> | null>(null), updateBusy = useRef(false);
@@ -81,12 +88,18 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
   const listGeneration = useRef(0);
   const reload = useCallback(async () => {
     const generation = ++listGeneration.current;
+    setPluginList(state => state.kind === "failed" ? { kind: "loading" } : state);
     try {
       const next = await pluginCommand<InstalledPlugin[]>("list");
-      if (generation === listGeneration.current) { setPlugins(next); setError(""); }
+      if (generation !== listGeneration.current) return;
+      setPlugins(next);
+      setPluginList({ kind: "ready", refreshError: "" });
+      setError("");
     } catch (e) {
-      if (generation === listGeneration.current) setError(pluginError(e));
-    } finally { if (generation === listGeneration.current) setReady(true); }
+      if (generation !== listGeneration.current) return;
+      const message = pluginError(e);
+      setPluginList(state => state.kind === "ready" ? { kind: "ready", refreshError: message } : { kind: "failed", error: message });
+    }
   }, []);
   const publishInstalled = useCallback((items: InstalledPlugin[]) => {
     if (!items.length) return;
@@ -96,6 +109,7 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
       return [...next.values()];
     });
   }, []);
+  const pluginImport = usePluginImport(publishInstalled);
   const sourceChecks = useSourceChecks(setPlugins, prefs.sourceCheckConcurrency, prefs.sourceCheckTimeoutSec, reload);
   useEffect(() => {
     void reload(); void refreshLibrary().catch(e => setError(pluginError(e)));
@@ -109,5 +123,6 @@ export function HostProvider({ children }: { children: React.ReactNode }) {
   }), [plugins, prefs]);
   const discoverySources = useMemo(() => sources.filter(source => !source.sourceInvalid), [sources]);
   const put = useCallback(async (pluginId: string, item: MediaItem, changes = {}) => { await pluginCommand("library.put", { pluginId, item, ...changes }); await refreshLibrary(); }, [refreshLibrary]);
-  return <Ctx.Provider value={{ plugins, sources, discoverySources, library, error, ready, reload, publishInstalled, refreshLibrary, prefs, setPrefs, setPluginOrder, put, authPrompt, clearAuth: () => setAuthPrompt(null), updates, refreshUpdates, sourceChecks }}>{children}</Ctx.Provider>;
+  const hostError = error || (pluginList.kind === "ready" ? pluginList.refreshError : "");
+  return <Ctx.Provider value={{ plugins, sources, discoverySources, library, error: hostError, pluginList, reload, publishInstalled, refreshLibrary, prefs, setPrefs, setPluginOrder, put, authPrompt, clearAuth: () => setAuthPrompt(null), updates, refreshUpdates, pluginImport, sourceChecks }}>{children}</Ctx.Provider>;
 }

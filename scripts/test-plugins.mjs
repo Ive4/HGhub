@@ -63,6 +63,7 @@ try {
   const initialization = clip.subarray(0, firstFragment.offset), fragment = clip.subarray(firstFragment.offset);
   const upstream = [], distributionRequests = [];
   const distributionFiles = new Map();
+  const delayedDownloads = new Map();
   server = createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
     if (url.pathname.startsWith("/distribution/")) {
@@ -70,9 +71,8 @@ try {
       if (url.pathname === "/distribution/start") { res.writeHead(302, { Location: "/distribution/set/list" }); return res.end(); }
       const content = distributionFiles.get(url.pathname);
       res.writeHead(content === undefined ? 404 : 200, { "Content-Type": "application/octet-stream" });
-      if (url.pathname === "/distribution/miru/repo/fixture.video.js") {
-        return setTimeout(() => res.end(content), 1500);
-      }
+      const delay = delayedDownloads.get(url.pathname);
+      if (delay) return void delay.then(() => res.end(content));
       return res.end(content);
     }
     upstream.push({ url: url.pathname + url.search, range: req.headers.range, token: req.headers["x-fixture-token"] });
@@ -151,6 +151,9 @@ try {
     await preview.getByRole("checkbox", { name: "仅安装，暂不启用" }).check();
     await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
     await page.getByRole("region", { name: "插件导入结果" }).getByText(/已安装，未启用/).waitFor();
+    const toast = page.locator(".hpp-import-toast");
+    await toast.getByRole("status").getByText("成功 1 项 · 失败 0 项", { exact: true }).waitFor();
+    await toast.getByRole("button", { name: "关闭导入通知", exact: true }).click();
     report.passed.push("Default automatic type, one fetch for an extensionless TVBox URL, saved concrete subscription kind, manual override and staged pasted code");
     await installedTab(page);
     const installedFilter = page.getByRole("searchbox", { name: "查找来源或订阅", exact: true });
@@ -159,9 +162,11 @@ try {
 
     distributionFiles.set("/distribution/miru/index.json", JSON.stringify([
       { package: "fixture.video", name: "Miru 影视夹具", version: "v1.0.0", type: "bangumi", url: "fixture.video.js" },
+      { package: "fixture.missing", name: "Miru 缺失夹具", version: "v1.0.0", type: "bangumi", url: "fixture.missing.js" },
       { package: "fixture.manga", name: "Miru 漫画夹具", version: "v1.0.0", type: "manga", url: "fixture.manga.js" },
     ]));
-    distributionFiles.set("/distribution/miru/repo/fixture.video.js", `// ==MiruExtension==
+    const miruScript = "/distribution/miru/repo/fixture.video.js";
+    distributionFiles.set(miruScript, `// ==MiruExtension==
 // @name Miru 影视夹具
 // @package fixture.video
 // @version v1.0.0
@@ -202,14 +207,30 @@ export default class extends Extension {
     assert.equal((await dispatch({ action: "list", params: {} })).value.length, 1);
     report.passed.push("One paste and one save for mixed subscription lists, blank lines, duplicate URLs and partial read errors, with subscriptions persisted before plugin installation");
     await preview.getByRole("checkbox", { name: "仅安装，暂不启用", exact: true }).uncheck();
-    await preview.getByRole("button", { name: "导入所选（2）", exact: true }).click();
-    const importDialog = page.getByRole("dialog", { name: "导入进度", exact: true });
-    await importDialog.getByText("已处理 1 / 2", { exact: true }).waitFor({ timeout: 3500 });
-    await importDialog.getByText("已处理 2 / 2", { exact: true }).waitFor();
-    await importDialog.getByRole("button", { name: "查看已安装", exact: true }).click();
+    let releaseDownload;
+    delayedDownloads.set(miruScript, new Promise(resolve => { releaseDownload = resolve; }));
+    const rail = page.getByRole("navigation", { name: "主导航" });
+    const importProgress = page.getByRole("region", { name: "导入进度", exact: true });
+    await preview.getByRole("button", { name: "导入所选（3）", exact: true }).click();
+    try {
+      await importProgress.getByText("已处理 1 / 3", { exact: true }).waitFor();
+      await rail.getByRole("button", { name: "搜索", exact: true }).click();
+      await page.getByRole("textbox", { name: "搜索所有插件" }).fill("Miru");
+      assert.equal(await importProgress.isVisible(), false);
+      assert.equal(await toast.isVisible(), false);
+    } finally {
+      delayedDownloads.delete(miruScript);
+      releaseDownload();
+    }
+    await toast.getByRole("status").getByText("成功 2 项 · 失败 1 项", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("textbox", { name: "搜索所有插件" }).inputValue(), "Miru");
+    await toast.getByRole("button", { name: "查看结果", exact: true }).click();
+    const importResult = page.getByRole("region", { name: "插件导入结果", exact: true });
+    await importResult.getByText(/HTTP 404/).waitFor();
+    await importResult.getByRole("button", { name: "查看已安装", exact: true }).click();
     await page.getByRole("button", { name: "查看 Miru 影视夹具 的设置与日志", exact: true }).waitFor();
     assert.equal(await installedFilter.inputValue(), "");
-    report.passed.push("Batch import shows live counts and immediately reveals newly installed sources despite a previous search filter");
+    report.passed.push("Batch import shows live counts, survives navigation during a blocked download, reports partial failure in a global toast, and immediately reveals newly installed sources");
     const miruSwitch = page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true });
     const enabledTrack = await miruSwitch.evaluate(node => getComputedStyle(node, "::before").backgroundColor);
     await miruSwitch.click();
@@ -219,8 +240,21 @@ export default class extends Extension {
     await page.getByRole("switch", { name: "启用 Miru 影视夹具", exact: true, checked: true }).waitFor();
     report.passed.push("Enabled and disabled plugin switches have distinct tracks and preserve their checked states");
     await importTab(page);
-    await page.getByRole("region", { name: "插件导入结果" }).getByText("Miru 影视夹具 · 已安装并启用", { exact: true }).waitFor();
-    const rail = page.getByRole("navigation", { name: "主导航" });
+    await importResult.getByText("Miru 影视夹具 · 已安装并启用", { exact: true }).waitFor();
+    await address.fill(miruUrl);
+    await read.click();
+    await preview.getByRole("checkbox", { name: "选择 Miru 缺失夹具" }).uncheck();
+    delayedDownloads.set(miruScript, new Promise(resolve => { releaseDownload = resolve; }));
+    try {
+      await preview.getByRole("button", { name: "导入所选（1）", exact: true }).click();
+      await importProgress.getByRole("button", { name: "取消导入", exact: true }).click();
+      await toast.getByRole("status").getByText("成功 0 项 · 失败 0 项 · 已取消 1 项", { exact: true }).waitFor();
+    } finally {
+      delayedDownloads.delete(miruScript);
+      releaseDownload();
+    }
+    assert.equal((await dispatch({ action: "list", params: {} })).value.length, 3);
+    report.passed.push("An explicit cancellation stops the active import and reports the cancelled count without removing installed sources");
     await rail.getByRole("button", { name: "搜索", exact: true }).click();
     await page.getByRole("textbox", { name: "搜索所有插件" }).fill("Miru");
     await page.locator(".hpp-search").getByRole("button", { name: "搜索", exact: true }).click();
@@ -595,7 +629,6 @@ export default class extends Extension {
   assert.equal(distributionRequests.some(r => r.path.endsWith("/source")), false);
   await page.getByRole("checkbox", { name: "选择 不下载条目", exact: true }).uncheck();
   await page.getByRole("button", { name: "导入所选（2）", exact: true }).click();
-  await page.getByRole("dialog", { name: "导入进度", exact: true }).getByRole("button", { name: "查看结果", exact: true }).click();
   await page.getByLabel("插件导入结果").getByText(/文件的 id 或 version 与列表不一致/).waitFor();
   await installedTab(page);
   await distributed.getByText("启用", { exact: true }).waitFor({ state: "attached" });

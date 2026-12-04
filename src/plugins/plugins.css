@@ -164,3 +164,30 @@
 .hpp-setting{flex-wrap:wrap}
 .hpp-cards{grid-template-columns:repeat(auto-fill,minmax(125px,1fr))}}
 
+.hpp-import-notification {
+  position: absolute;
+  inset-block-start: max(14px, var(--sat, 0px));
+  inset-inline-end: max(14px, env(safe-area-inset-right));
+  z-index: 66;
+  width: min(420px, 100% - 28px);
+  pointer-events: none;
+}
+.hpp-import-toast {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-lg);
+  color: var(--p-on);
+  background: var(--p-s2);
+  box-shadow: 0 8px 28px #0004;
+  font-size: 13px;
+  pointer-events: auto;
+}
+.hpp-import-toast p { margin-top: 3px; color: var(--p-mut); overflow-wrap: anywhere; }
+.hpp-import-toast button { padding: 8px; border-radius: var(--r-sm); cursor: pointer; }
+.hpp-import-toast-action { background: var(--p-tint); }
+.hpp-import-toast-close { color: var(--p-mut); }
+.hpp-import-toast button:hover { background: var(--p-hover); }

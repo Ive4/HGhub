@@ -8,6 +8,7 @@ import { PlaybackWindowActions } from "./DesktopChrome";
 import { Sheet } from "./ui";
 import VideoSurface, { type VideoHandle } from "./VideoSurface";
 import PlayerControls from "./PlayerControls";
+import LoadingStatus from "./LoadingStatus";
 import PlaybackLock from "./PlaybackLock";
 import { registerBackHandler } from "../back";
 import { registerRemotePlayback, type PlaybackHandler } from "../remote/tvActions";
@@ -38,11 +39,8 @@ export interface FeedProps extends FeedPresentation {
 }
 
 function PlaybackLoading({ buffering = false }: { buffering?: boolean }) {
-  return <div role="status" className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
-    <div className="hg-playback-loading">
-      <span className="hg-playback-loading-dots" aria-hidden="true"><span/><span/><span/></span>
-      {buffering ? "正在缓冲…" : "准备播放…"}
-    </div>
+  return <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+    <LoadingStatus media>{buffering ? "正在缓冲…" : "准备播放…"}</LoadingStatus>
   </div>;
 }
 

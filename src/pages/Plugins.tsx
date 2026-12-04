@@ -6,6 +6,7 @@ import type { Endpoint, Setting } from "../plugins/protocol";
 import { usePluginRequests } from "../plugins/usePluginRequests";
 import PluginForms from "../plugins/PluginForms";
 import PluginDistribution from "../plugins/PluginDistribution";
+import PluginListFeedback from "../plugins/PluginListFeedback";
 import PluginConfigSync from "../plugins/PluginConfigSync";
 import { useHost } from "../plugins/HostContext";
 import { isMobile } from "../environment";
@@ -171,21 +172,22 @@ function MarkInvalidDialog({ plugins, busy, error, onClose, onConfirm }: {
   </dialog>;
 }
 
-export default function Plugins({onBack,focusId}: {onBack:()=>void;focusId?:string}) {
+export default function Plugins({onBack,focusId,importResultId}: {onBack:()=>void;focusId?:string;importResultId?:string}) {
   const host=useHost();
   const plugins=host.plugins.filter(p=>host.prefs.mature||!p.meta.mature);
-  return <div className={`hpp-page hpp-plugins-page refined-page cinema-management${isMobile ? " refined-mobile" : ""}`}><ErrorMessage error={host.error}/><PluginManagement plugins={plugins} reload={host.reload} focusId={focusId} onBack={onBack}/></div>;
+  return <div className={`hpp-page hpp-plugins-page refined-page cinema-management${isMobile ? " refined-mobile" : ""}`}><ErrorMessage error={host.error}/><PluginManagement plugins={plugins} reload={host.reload} focusId={focusId} importResultId={importResultId} onBack={onBack}/></div>;
 }
-function PluginManagement({ plugins, reload, focusId = "", onBack }: { plugins: InstalledPlugin[]; reload: () => Promise<void>; focusId?: string; onBack: () => void }) {
+function PluginManagement({ plugins, reload, focusId = "", importResultId, onBack }: { plugins: InstalledPlugin[]; reload: () => Promise<void>; focusId?: string; importResultId?: string; onBack: () => void }) {
   const request = usePluginRequests();
-  const { plugins: installedPlugins, prefs, setPrefs, sourceChecks } = useHost();
+  const { plugins: installedPlugins, prefs, setPrefs, sourceChecks, pluginImport, pluginList } = useHost();
   const drag = useRef<{ id: string; kind: "source" | "resolver"; pointerId: number; startY: number; y: number; timer: number; active: boolean; targetId: string; after: boolean } | null>(null);
   const [dragging, setDragging] = useState<{ id: string; offsetY: number } | null>(null), [dropTarget, setDropTarget] = useState<{ id: string; edge: "before" | "after" } | null>(null);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [selection, setSelection] = useState<DetailSelection | null>(focusId ? { kind: "plugin", id: focusId } : null);
   const [syncOpen, setSyncOpen] = useState(false);
-  const [tab, setTab] = useState<"installed" | "import">("installed");
+  const [tab, setTab] = useState<"installed" | "import">(importResultId ? "import" : "installed");
   useEffect(() => { if (focusId) { setSelection({ kind: "plugin", id: focusId }); setSyncOpen(false); setTab("installed"); } }, [focusId]);
+  useEffect(() => { if (importResultId) setTab("import"); }, [importResultId]);
   const perform = async (action: string, params: Record<string, unknown>) => {
     setBusy(true);
     setError("");
@@ -212,18 +214,20 @@ function PluginManagement({ plugins, reload, focusId = "", onBack }: { plugins: 
     }
   };
   const [expanded, setExpanded] = useState<Record<string, number>>({});
-  const revealImported = (items: InstalledPlugin[]) => {
+  const imported = pluginImport.result?.stage === "complete" ? pluginImport.result.installed : null;
+  useEffect(() => {
+    if (!imported?.length) return;
     setFilter("");
     setKindFilter("all");
     setSourceFilter("all");
     setExpanded(previous => {
       const next = { ...previous };
-      for (const group of groupPlugins(items)) {
+      for (const group of groupPlugins(imported)) {
         if (group.address) next[group.key] = Math.max(next[group.key] || 0, 20);
       }
       return next;
     });
-  };
+  }, [imported]);
   const orderedPlugins = useMemo(() => [...plugins].sort((a,b) => {
     const ai=prefs.order.indexOf(a.meta.id), bi=prefs.order.indexOf(b.meta.id);
     return (ai<0?Number.MAX_SAFE_INTEGER:ai)-(bi<0?Number.MAX_SAFE_INTEGER:bi);
@@ -347,15 +351,17 @@ function PluginManagement({ plugins, reload, focusId = "", onBack }: { plugins: 
     {isMobile && !showMobileDetail && tab === "installed" && <IconButton className="plugin-mobile-import" aria-label="导入插件" data-tv-remote-confirm onClick={() => setTab("import")}><IPlus size={20}/></IconButton>}
     <nav className="hpp-provider-tabs" aria-label="插件中心分栏" hidden={showMobileDetail} data-tv-remote-confirm>
       <SegmentedControl className="plugin-management-segments" label="插件视图" value={tab} onChange={setTab} options={[
-        { value: "installed", label: <><IList size={16}/>{isMobile ? `已安装 ${plugins.length}` : `已安装插件 (${plugins.length})`}</> },
+        { value: "installed", label: <><IList size={16}/>{isMobile ? "已安装" : "已安装插件"}
+          {pluginList.kind === "ready" && (isMobile ? ` ${plugins.length}` : ` (${plugins.length})`)}</> },
         { value: "import", label: <><IPlus size={16}/>{isMobile ? "导入与订阅" : "导入与列表订阅"}</> },
       ]}/>
     </nav>
   </header><div className="hpp-scroll"><div className="hpp-content">
     <div hidden={tab !== "import"} className="plugin-import-layout"><PluginDistribution plugins={plugins} reload={reload}
-      onImported={revealImported} onViewInstalled={() => { setSyncOpen(false); setSelection(null); setTab("installed"); }}/></div>
+      active={tab === "import"} importResultId={importResultId} onViewInstalled={() => { setSyncOpen(false); setSelection(null); setTab("installed"); }}/></div>
     <div hidden={tab !== "installed"}>
-    <div className={`refined-plugin-workspace${detailOpen ? " has-selection" : ""}`}><div className="refined-plugin-list">
+    {pluginList.kind !== "ready" ? <div className="hpp-empty"><PluginListFeedback state={pluginList} retry={reload}/></div>
+      : <div className={`refined-plugin-workspace${detailOpen ? " has-selection" : ""}`}><div className="refined-plugin-list">
     <div className="source-management-tools">
       <div className="plugin-search-field">
         <ISearch size={17}/>
@@ -462,7 +468,7 @@ function PluginManagement({ plugins, reload, focusId = "", onBack }: { plugins: 
       <PluginOptions key={selectedPlugin.meta.id+selectedPlugin.revision} plugin={selectedPlugin} reload={reload}>
         <section className="plugin-maintenance"><h3>版本维护</h3>{selectedPlugin.enabled&&selectedPlugin.status!=="ready"&&<button disabled={busy} onClick={()=>void perform("retry",{id:selectedPlugin.meta.id})}>重试初始化</button>}{selectedPlugin.canRestore&&<button disabled={busy} onClick={()=>void perform("restore",{id:selectedPlugin.meta.id})}>恢复上一可用版本</button>}<button onClick={()=>setTab("import")}><IRefresh size={16}/>插件更新与订阅</button><button className="danger" disabled={busy} onClick={()=>{if(window.confirm("移除「"+selectedPlugin.meta.name+"」及其本地存储与 Cookie？"))void perform("remove",{id:selectedPlugin.meta.id});}}><ITrash size={16}/>移除插件</button></section>
       </PluginOptions>
-    </section> : <div className="hpp-empty"><ICpu size={32}/><h2>插件详情</h2><p>从左侧选择插件或分组。</p></div>}</aside></div>
+    </section> : <div className="hpp-empty"><ICpu size={32}/><h2>插件详情</h2><p>从左侧选择插件或分组。</p></div>}</aside></div>}
     {markDialog && <MarkInvalidDialog plugins={markDialog} busy={busy} error={error} onClose={() => setMarkDialog(null)}
       onConfirm={targets => void changeAvailability("invalid", targets)}/>}
     </div>

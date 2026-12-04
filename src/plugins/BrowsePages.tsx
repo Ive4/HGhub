@@ -11,6 +11,7 @@ import { mergeSearch, type SearchHit } from "./searchModel";
 import { PageLoadMore, usePagedPlugin } from "./usePagedPlugin";
 import SearchPosters from "./SearchPosters";
 import CategorySourcePicker from "./CategorySourcePicker";
+import PluginListFeedback from "./PluginListFeedback";
 import SourceStrip from "./SourceStrip";
 import { SourceTypeLabel, sourceType } from "./sourceGroups";
 import { ICpu, IGrid, IChevR, ISearch, IClose, ISettings, IFireF, IFileText, IList, ITheater, ICheck, IChevronDown, IHist } from "../icons";
@@ -23,7 +24,14 @@ export function BrowseFrame({title,children,tools,className=""}:{title:string;ch
   return <div className={`hpp-page ${className}`}><header className="hpp-header"><div><h1>{title}</h1></div><div className="hpp-header-tools">{tools}</div></header><div className="hpp-scroll"><div className="hpp-content">{children}</div></div></div>;
 }
 export function Notice({error}:{error:string}){return error?<p role="alert" className="hpp-error">{error}</p>:null;}
-export function EmptySources({manage}:{manage:()=>void}) {return <div className="hpp-empty"><h2>从一个插件开始</h2><p>导入你选择的数据源，发现影视、短剧与更多内容。</p><Button variant="primary" onClick={manage}>管理插件</Button></div>;}
+function EmptySources({ manage }: { manage: () => void }) {
+  const { pluginList, reload } = useHost();
+  return <div className="hpp-empty">
+    {pluginList.kind !== "ready" ? <PluginListFeedback state={pluginList} retry={reload}/> : <>
+      <h2>从一个插件开始</h2><p>导入你选择的数据源，发现影视、短剧与更多内容。</p><Button variant="primary" onClick={manage}>管理插件</Button>
+    </>}
+  </div>;
+}
 function SearchScope({ sources, chosen }: { sources: InstalledPlugin[]; chosen: InstalledPlugin[] }) {
   const { prefs: { searchMode, searchIds }, setPrefs } = useHost();
   const group = useId();
@@ -194,12 +202,12 @@ function CategoryListing({ category, plugin, open }: { category: Category; plugi
     {list.error && <button onClick={list.retry}>重试分类</button>}
     {list.busy && !list.page ? <CategoryLoading label="正在加载内容"/>
       : <MediaCards pluginId={plugin.meta.id} items={list.page?.items || []} open={item => open(plugin.meta.id, item.id)}/>}
-    {!list.busy && !list.error && !list.page?.items.length && <p className="hpp-muted">暂无内容</p>}
-    <PageLoadMore next={list.page?.next} busy={list.busy} error={list.error} more={list.more}/>
+    {list.page && !list.busy && !list.error && !list.page.items.length && <p className="hpp-muted">暂无内容</p>}
+    {list.page && <PageLoadMore next={list.page.next} busy={list.busy} error={list.error} more={list.more}/>}
   </section>;
 }
 export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:()=>void;initialQuery?:string}) {
-  const {discoverySources,prefs}=useHost(),request=usePluginRequests(),metadata=usePluginRequests(),suggestRequest=usePluginRequests(),[query,setQuery]=useState(""),[submitted,setSubmitted]=useState(""),[pages,setPages]=useState<Record<string,Page<MediaItem>>>({}),[errors,setErrors]=useState<Record<string,string>>({}),[busy,setBusy]=useState<Record<string,boolean>>({}),[tab,setTab]=useState("all"),[choice,setChoice]=useState<SearchHit[]|null>(null),[suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({}),[filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({}),epoch=useRef(0);
+  const {discoverySources,prefs,pluginList}=useHost(),request=usePluginRequests(),metadata=usePluginRequests(),suggestRequest=usePluginRequests(),[query,setQuery]=useState(""),[submitted,setSubmitted]=useState(""),[pages,setPages]=useState<Record<string,Page<MediaItem>>>({}),[errors,setErrors]=useState<Record<string,string>>({}),[busy,setBusy]=useState<Record<string,boolean>>({}),[tab,setTab]=useState("all"),[choice,setChoice]=useState<SearchHit[]|null>(null),[suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({}),[filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({}),epoch=useRef(0);
   const locks=useRef(new Map<string,number>()), consumed=useRef(new Map<string,Set<string>>()), failedCursors=useRef(new Map<string,string|undefined>()), searchFilters=useRef<Record<string,string[]>>({});
   const [warnings,setWarnings]=useState<Record<string,string>>({});
   const [viewMode,setViewMode]=useState<"grid"|"detail">("grid");
@@ -264,7 +272,7 @@ export function PluginSearch({open,manage,initialQuery}:{open:OpenMedia;manage:(
     </div>
     {isMobile && <button className="search-scope-trigger" aria-expanded={showScope} aria-controls={scopeId}
       onClick={() => setShowScope(value => !value)}>
-      <ISettings size={16}/><span>搜索范围</span><strong>{prefs.searchMode === "all" ? "全部" : "已选"} {chosen.length} 个来源</strong><IChevronDown size={14}/>
+      <ISettings size={16}/><span>搜索范围</span>{pluginList.kind === "ready" && <strong>{prefs.searchMode === "all" ? "全部" : "已选"} {chosen.length} 个来源</strong>}<IChevronDown size={14}/>
     </button>}
     <div className={"refined-search-scroll flex-1 min-h-0 scroll-y px-4 pb-6"+(showScope?" scope-open":"")}>
       <Panel as="section" aria-label="搜索范围" id={scopeId} className={`refined-scope${showScope ? " is-open" : ""}`}>

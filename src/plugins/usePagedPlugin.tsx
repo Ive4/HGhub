@@ -9,7 +9,7 @@ export function usePagedPlugin<T extends { id: string }>({ plugin, method, args 
 }) {
   const request = usePluginRequests(), epoch = useRef(0), lock = useRef(false), consumed = useRef(new Set<string>());
   const current = useRef<Page<T> | null>(null), failed = useRef<string | undefined>(undefined);
-  const [page, setPage] = useState<Page<T> | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState(""), [warning, setWarning] = useState("");
+  const [page, setPage] = useState<Page<T> | null>(null), [busy, setBusy] = useState(enabled), [error, setError] = useState(""), [warning, setWarning] = useState("");
   const key = JSON.stringify([plugin.meta.id, plugin.revision, method, args, limit, enabled]);
   const load = async (cursor?: string, refresh = false) => {
     if (!enabled || lock.current || cursor !== undefined && consumed.current.has(cursor)) return;

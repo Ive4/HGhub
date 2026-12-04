@@ -1,10 +1,24 @@
-import { openSettings } from "./frontend-navigation.mjs";
+import { openPluginCenter, openSettings } from "./frontend-navigation.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 
 // Exercises the production UI against the real Rust/QuickJS test host.
 export async function testFrontend({ page, browser, dispatch, base, ui, root, output, report }) {
+  const ipc = "**/__hpp_test_ipc";
+  const failList = route => route.request().postDataJSON().action === "list" ? route.abort() : route.fallback();
+  await page.route(ipc, failList);
+  const emptyHome = page.getByRole("heading", { name: "添加片源后开始观看", exact: true });
+  try {
+    await page.reload();
+    await page.getByRole("alert").filter({ hasText: "插件列表加载失败" }).waitFor();
+    assert.equal(await emptyHome.isVisible(), false);
+  } finally {
+    await page.unroute(ipc, failList);
+  }
+  await page.getByRole("button", { name: "重新加载插件", exact: true }).click();
+  await emptyHome.waitFor();
+
   const fixture = (id, name) => `export const meta={id:${JSON.stringify(id)},name:${JSON.stringify(name)},version:"1.0.0",protocol:1,allowInsecureHttp:true,description:"原创本地影像与分类，用于界面验收",defaultHeaders:{"X-Fixture-Token":"local-fixture"}};
     export default hg=>{
       const categories=[{id:"short",label:"短剧"},{id:"animation",label:"漫剧"},{id:"travel",label:"旅行"}];
@@ -33,9 +47,44 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   const errors=[];page.on("pageerror",e=>errors.push(e.message));
   await page.goto(ui+"tests/plugins.html");
   await page.evaluate(()=>localStorage.setItem("hpp.preferences",JSON.stringify({autoNext:false})));
-  await page.reload();
   const rail=page.getByRole("navigation",{name:"主导航"});
+  let releaseList, releaseFeed;
+  const listGate = new Promise(resolve => { releaseList = resolve; });
+  const feedGate = new Promise(resolve => { releaseFeed = resolve; });
+  const delayStartup = async route => {
+    const { action, params } = route.request().postDataJSON();
+    if (action === "list") await listGate;
+    if (action === "call" && params.method === "feed.list") await feedGate;
+    await route.fallback();
+  };
+  await page.route(ipc, delayStartup);
+  try {
+    await page.reload();
+    const pluginLoading = page.getByRole("status").getByText("正在加载插件…", { exact: true });
+    await pluginLoading.waitFor({ timeout: 5000 });
+    assert.equal(await emptyHome.isVisible(), false);
+    await page.screenshot({ animations: "disabled", path: join(output, "startup-loading.png") });
+
+    for (const name of ["搜索", "分类"]) {
+      await rail.getByRole("button", { name, exact: true }).click();
+      await pluginLoading.waitFor();
+      assert.equal(await page.getByRole("heading", { name: "从一个插件开始", exact: true }).isVisible(), false);
+    }
+    await openPluginCenter(page);
+    await pluginLoading.waitFor();
+    assert.equal(await page.getByRole("heading", { name: "还没有安装插件", exact: true }).isVisible(), false);
+    await rail.getByRole("button", { name: "首页", exact: true }).click();
+
+    releaseList();
+    await page.getByRole("status").getByText("正在加载首页内容…", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("heading", { name: "暂无可播放内容", exact: true }).isVisible(), false);
+  } finally {
+    releaseList();
+    releaseFeed();
+    await page.unroute(ipc, delayStartup);
+  }
   await page.waitForFunction(()=>document.querySelector("video")?.currentTime>.2);
+  report.passed.push("Startup distinguishes list failure with retry, confirmed empty data, and delayed plugin list and home feed through navigation until playback is ready");
   const firstSession=await page.locator("video").getAttribute("src");
   await page.locator("video").hover();await page.mouse.wheel(0,180);
   await page.waitForFunction(src=>!!document.querySelector("video")&&document.querySelector("video").src!==src,firstSession);
@@ -142,16 +191,16 @@ export async function testFrontend({ page, browser, dispatch, base, ui, root, ou
   ] });
   const lightNavigation = await rail.evaluate(nav => ({
     ink: getComputedStyle(nav).color,
-    backdrop: getComputedStyle(nav).backdropFilter,
+    tint: getComputedStyle(nav).backgroundColor,
     selection: getComputedStyle(nav.querySelector("[aria-current=page]")).color,
   }));
-  assert.equal(lightNavigation.ink, "rgb(32, 32, 32)");
+  assert.equal(lightNavigation.ink, "rgb(26, 26, 26)");
   assert.equal(lightNavigation.selection, "rgb(255, 255, 255)");
-  assert.match(lightNavigation.backdrop, /blur\(20px\)/);
+  assert.equal(lightNavigation.tint, "rgba(245, 245, 245, 0.72)");
   await navigationMedia.send("Emulation.setEmulatedMedia", { features: [
     { name: "prefers-reduced-transparency", value: "reduce" },
   ] });
-  assert.equal(await rail.evaluate(nav => getComputedStyle(nav).backdropFilter), "none");
+  assert.equal(await rail.evaluate(nav => getComputedStyle(nav).backgroundColor), "rgb(232, 232, 232)");
   await navigationMedia.detach();
   await rail.getByRole("button",{name:"首页",exact:true}).click();
   await page.waitForFunction(()=>document.querySelector("video")?.currentTime>.2);

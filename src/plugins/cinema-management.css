@@ -302,7 +302,7 @@
   overflow-wrap: anywhere;
 }
 .source-check-evidence .source-check-label { white-space: normal; }
-:is(.source-invalid-dialog,.hpp-import-dialog) {
+.source-invalid-dialog {
   width: min(100% - 30px, 480px);
   max-height: 82vh;
   max-height: 82dvh;
@@ -313,11 +313,10 @@
   background: var(--p-s2);
   color: var(--p-on);
 }
-:is(.source-invalid-dialog,.hpp-import-dialog)::backdrop { background: #0009; }
-:is(.source-invalid-dialog,.hpp-import-dialog) h2 { margin: 0 0 8px; font-size: 18px; font-weight: 650; }
-.hpp-import-dialog progress { width: 100%; accent-color: var(--p-success); }
-.hpp-import-dialog p { margin-block: 8px; overflow-wrap: anywhere; }
-.hpp-import-dialog .hpp-distribution-buttons { justify-content: flex-end; margin-top: 16px; }
+.source-invalid-dialog::backdrop { background: #0009; }
+.source-invalid-dialog h2 { margin: 0 0 8px; font-size: 18px; font-weight: 650; }
+.hpp-import-progress progress { width: 100%; margin-block: 8px; accent-color: var(--p-success); }
+.hpp-import-progress .hpp-distribution-buttons { justify-content: flex-end; margin-top: 10px; }
 .source-invalid-dialog ul { max-height: 42vh; overflow: auto; }
 .source-invalid-dialog li label { display: flex; gap: 10px; align-items: start; padding: 8px 0; }
 .source-invalid-dialog input { width: 18px; height: 18px; flex: none; accent-color: var(--p-primary); }
